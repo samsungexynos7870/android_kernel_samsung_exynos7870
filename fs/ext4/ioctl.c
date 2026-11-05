@@ -632,35 +632,10 @@ resizefs_out:
 	}
 	case EXT4_IOC_PRECACHE_EXTENTS:
 		return ext4_ext_precache(inode);
-	case EXT4_IOC_SET_ENCRYPTION_POLICY: {
-#ifdef CONFIG_EXT4_FS_ENCRYPTION
-		struct ext4_encryption_policy policy;
-		int err = 0;
-
-		if (copy_from_user(&policy,
-				   (struct ext4_encryption_policy __user *)arg,
-				   sizeof(policy))) {
-			err = -EFAULT;
-			goto encryption_policy_out;
-		}
-
-		err = mnt_want_write_file(filp);
-		if (err)
-			goto encryption_policy_out;
-
-		mutex_lock(&inode->i_mutex);
-
-		err = ext4_process_policy(&policy, inode);
-
-		mutex_unlock(&inode->i_mutex);
-
-		mnt_drop_write_file(filp);
-encryption_policy_out:
-		return err;
-#else
-		return -EOPNOTSUPP;
-#endif
-	}
+	case EXT4_IOC_SET_ENCRYPTION_POLICY:
+		if (!ext4_sb_has_crypto(sb))
+			return -EOPNOTSUPP;
+		return fscrypt_ioctl_set_policy(filp, (const void __user *)arg);
 	case EXT4_IOC_GET_ENCRYPTION_PWSALT: {
 		int err, err2;
 		struct ext4_sb_info *sbi = EXT4_SB(sb);
@@ -697,23 +672,8 @@ encryption_policy_out:
 			return -EFAULT;
 		return 0;
 	}
-	case EXT4_IOC_GET_ENCRYPTION_POLICY: {
-#ifdef CONFIG_EXT4_FS_ENCRYPTION
-		struct ext4_encryption_policy policy;
-		int err = 0;
-
-		if (!ext4_encrypted_inode(inode))
-			return -ENOENT;
-		err = ext4_get_policy(inode, &policy);
-		if (err)
-			return err;
-		if (copy_to_user((void __user *)arg, &policy, sizeof(policy)))
-			return -EFAULT;
-		return 0;
-#else
-		return -EOPNOTSUPP;
-#endif
-	}
+	case EXT4_IOC_GET_ENCRYPTION_POLICY:
+		return fscrypt_ioctl_get_policy(filp, (void __user *)arg);
 	case FS_IOC_INVAL_MAPPING:
 	{
 		return invalidate_mapping_pages(inode->i_mapping, 0, -1);
