@@ -81,4 +81,6 @@
 #define NSFS_MAGIC		0x6e736673
 #define BPF_FS_MAGIC		0xcafe4a11
 
+#define BINDERFS_SUPER_MAGIC	0x6c6f6f70
+
 #endif /* __LINUX_MAGIC_H__ */
