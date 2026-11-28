@@ -17,6 +17,7 @@
 
 #include <linux/device.h>
 #include <linux/ion.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/errno.h>
 #include <linux/err.h>
@@ -107,6 +108,10 @@ static int ion_cma_allocate(struct ion_heap *heap, struct ion_buffer *buffer,
 		}
 	}
 	mutex_unlock(&cma_heap->isolate_mutex);
+
+	/* TZASC requires protected buffers to start on an 8 KiB boundary. */
+	if (is_protected && align < SZ_8K)
+		align = SZ_8K;
 
 	page = dma_alloc_from_contiguous(dev,
 			(PAGE_ALIGN(len) >> PAGE_SHIFT),
