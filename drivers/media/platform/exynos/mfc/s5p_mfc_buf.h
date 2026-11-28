@@ -47,7 +47,7 @@ void s5p_mfc_release_dev_context_buffer(struct s5p_mfc_dev *dev);
 int s5p_mfc_alloc_enc_roi_buffer(struct s5p_mfc_ctx *ctx);
 void s5p_mfc_release_enc_roi_buffer(struct s5p_mfc_ctx *ctx);
 
-void s5p_mfc_dec_calc_dpb_size(struct s5p_mfc_ctx *ctx);
+int s5p_mfc_dec_calc_dpb_size(struct s5p_mfc_ctx *ctx);
 void s5p_mfc_enc_calc_src_size(struct s5p_mfc_ctx *ctx);
 
 #endif /* __S5P_MFC_BUF_H */

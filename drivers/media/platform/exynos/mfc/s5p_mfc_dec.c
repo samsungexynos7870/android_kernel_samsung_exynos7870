@@ -649,7 +649,7 @@ static int vidioc_g_fmt_vid_cap_mplane(struct file *file, void *priv,
 	struct s5p_mfc_dec *dec;
 	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
 	struct s5p_mfc_raw_info *raw;
-	int i;
+	int i, ret;
 
 	dec = ctx->dec_priv;
 	if (!dec) {
@@ -701,7 +701,9 @@ static int vidioc_g_fmt_vid_cap_mplane(struct file *file, void *priv,
 		   of the movie, the buffer is bigger and
 		   further processing stages should crop to this
 		   rectangle. */
-		s5p_mfc_dec_calc_dpb_size(ctx);
+		ret = s5p_mfc_dec_calc_dpb_size(ctx);
+		if (ret)
+			return ret;
 
 		/* If total memory requirement is too big for this device,
 		 * then it returns error.
@@ -710,7 +712,8 @@ static int vidioc_g_fmt_vid_cap_mplane(struct file *file, void *priv,
 		 * 600MB: being used to return an error,
 		 * when 8K resolution video clip is being tried to be decoded
 		 */
-		if ((ctx->raw_buf.total_plane_size * (ctx->dpb_count + 5 + 3)) > (600 * 1024 * 1024)) {
+		if ((u64)raw->total_plane_size * (ctx->dpb_count + 5 + 3) >
+		    600 * 1024 * 1024) {
 			mfc_info_ctx("Total memory size is too big. width(%d), height(%d), dpb(%d)\n",
 					ctx->img_width, ctx->img_height, ctx->dpb_count);
 			return -EIO;
@@ -1961,6 +1964,9 @@ static int s5p_mfc_queue_setup(struct vb2_queue *vq,
 		else
 			capture_ctx = alloc_ctx;
 
+		if (!raw->total_plane_size)
+			return -EINVAL;
+
 		if (ctx->dst_fmt->mem_planes == 1) {
 			psize[0] = raw->total_plane_size;
 			allocators[0] = capture_ctx;
@@ -2138,6 +2144,9 @@ static int s5p_mfc_buf_prepare(struct vb2_buffer *vb)
 	}
 	if (vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		raw = &ctx->raw_buf;
+		if (!raw->total_plane_size)
+			return -EINVAL;
+
 		/* check the size per plane */
 		if (ctx->dst_fmt->mem_planes == 1) {
 			mfc_debug(2, "Plane size = %lu, dst size:%d\n",

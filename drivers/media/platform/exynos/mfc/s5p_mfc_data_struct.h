@@ -899,6 +899,7 @@ struct s5p_mfc_ctx {
 	int enc_res_change_re_input;
 	size_t min_scratch_buf_size;
 
+	u32 min_dpb_size[3];
 	struct s5p_mfc_raw_info raw_buf;
 	int mv_size;
 
