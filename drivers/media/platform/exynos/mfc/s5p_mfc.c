@@ -1675,6 +1675,8 @@ static irqreturn_t s5p_mfc_irq(int irq, void *priv)
 			if (ctx->c_ops->post_seq_start(ctx))
 				mfc_err_ctx("post_seq_start() failed\n");
 		} else if (ctx->type == MFCINST_DECODER) {
+			int i;
+
 			if (ctx->src_fmt->fourcc != V4L2_PIX_FMT_FIMV1) {
 				ctx->img_width = s5p_mfc_get_img_width();
 				ctx->img_height = s5p_mfc_get_img_height();
@@ -1682,6 +1684,10 @@ static irqreturn_t s5p_mfc_irq(int irq, void *priv)
 
 			ctx->dpb_count = s5p_mfc_get_dpb_count();
 			ctx->scratch_buf_size = s5p_mfc_get_scratch_size();
+
+			if (IS_MFCv10X(dev))
+				for (i = 0; i < ARRAY_SIZE(ctx->min_dpb_size); i++)
+					ctx->min_dpb_size[i] = s5p_mfc_get_min_dpb_size(i);
 
 			dec->internal_dpb = 0;
 			s5p_mfc_dec_store_crop_info(ctx);

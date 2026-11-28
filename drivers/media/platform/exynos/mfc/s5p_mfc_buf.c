@@ -832,16 +832,17 @@ static void set_linear_stride_size(struct s5p_mfc_ctx *ctx,
 	}
 }
 
-void s5p_mfc_dec_calc_dpb_size(struct s5p_mfc_ctx *ctx)
+int s5p_mfc_dec_calc_dpb_size(struct s5p_mfc_ctx *ctx)
 {
 	struct s5p_mfc_dev *dev;
 	struct s5p_mfc_dec *dec;
 	struct s5p_mfc_raw_info *raw, *tiled_ref;
+	u64 total = 0;
 	int i;
 
 	if (!ctx) {
 		mfc_err("no mfc context to run\n");
-		return;
+		return -EINVAL;
 	}
 
 	dev = ctx->dev;
@@ -972,18 +973,32 @@ void s5p_mfc_dec_calc_dpb_size(struct s5p_mfc_ctx *ctx)
 	}
 
 	for (i = 0; i < raw->num_planes; i++) {
-		raw->total_plane_size += raw->plane_size[i];
+		u32 min_size = ctx->min_dpb_size[i];
+
+		if (min_size > (u32)raw->plane_size[i]) {
+			/* Packed formats have fixed offsets in the V4L2 ABI. */
+			if (ctx->dst_fmt->mem_planes == 1 || min_size > INT_MAX) {
+				mfc_err_ctx("Invalid firmware DPB size for plane %d: %u\n",
+					    i, min_size);
+				return -EINVAL;
+			}
+			raw->plane_size[i] = min_size;
+		}
+		total += raw->plane_size[i];
 		mfc_debug(2, "Plane[%d] size = %d, stride = %d\n",
 			i, raw->plane_size[i], raw->stride[i]);
 	}
 	if (dec->is_10bit) {
 		for (i = 0; i < raw->num_planes; i++) {
-			raw->total_plane_size += raw->plane_size_2bits[i];
+			total += raw->plane_size_2bits[i];
 			mfc_debug(2, "Plane[%d] 2bit size = %d, stride = %d\n",
 					i, raw->plane_size_2bits[i],
 					raw->stride_2bits[i]);
 		}
 	}
+	if (total > INT_MAX)
+		return -EINVAL;
+	raw->total_plane_size = total;
 	mfc_debug(2, "total plane size: %d\n", raw->total_plane_size);
 
 	if (ctx->codec_mode == S5P_FIMV_CODEC_H264_DEC ||
@@ -998,6 +1013,8 @@ void s5p_mfc_dec_calc_dpb_size(struct s5p_mfc_ctx *ctx)
 	} else {
 		ctx->mv_size = 0;
 	}
+
+	return 0;
 }
 
 /* Set registers for decoding stream buffer */
