@@ -96,7 +96,7 @@ static int binderfs_rename(struct inode *old_dir, struct dentry *old_dentry,
 
 	if (old_dentry == info->control || new_dentry == info->control)
 		return -EPERM;
-	return simple_rename(old_dir, old_dentry, new_dir, new_dentry);
+	return simple_rename(old_dir, old_dentry, new_dir, new_dentry, 0);
 }
 
 static const struct inode_operations binderfs_dir_ops = {
