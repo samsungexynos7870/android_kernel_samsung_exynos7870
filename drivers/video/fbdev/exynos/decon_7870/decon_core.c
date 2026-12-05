@@ -1202,11 +1202,25 @@ err:
 	return ret;
 }
 
+static void decon_blank_work_handler(struct work_struct *work)
+{
+	struct decon_device *decon =
+		container_of(work, struct decon_device, blank_work.work);
+
+	decon_info("%s: disable display after blank window\n", __func__);
+	decon->blank_pending = false;
+	decon_disable(decon);
+	atomic_set(&decon->ffu_flag, 2);
+	decon_lpd_trig_reset(decon);
+	decon_lpd_unblock(decon);
+}
+
 static int decon_blank(int blank_mode, struct fb_info *info)
 {
 	struct decon_win *win = info->par;
 	struct decon_device *decon = win->decon;
 	int ret = 0;
+	bool keep_lpd_block = false;
 
 	decon_info("%s ++ blank_mode : %d\n", __func__, blank_mode);
 	decon_info("decon-%s %s mode: %dtype (0: DSI)\n", "int",
@@ -1223,6 +1237,24 @@ static int decon_blank(int blank_mode, struct fb_info *info)
 	case FB_BLANK_POWERDOWN:
 	case FB_BLANK_NORMAL:
 		DISP_SS_EVENT_LOG(DISP_EVT_BLANK, &decon->sd, ktime_set(0, 0));
+#ifdef CONFIG_LCD_DOZE_MODE
+		/*
+		 * AOSP composers blank the display before asking for doze.
+		 * Defer the real disable briefly so a doze request can keep
+		 * the panel initialized instead of re-initializing it and
+		 * flashing the old bottom frame.
+		 */
+		if (decon->state == DECON_STATE_ON && !decon->blank_pending) {
+			decon->blank_pending = true;
+			if (schedule_delayed_work(&decon->blank_work,
+						msecs_to_jiffies(300))) {
+				keep_lpd_block = true;
+				ret = 0;
+				break;
+			}
+			decon->blank_pending = false;
+		}
+#endif
 		ret = decon_disable(decon);
 		if (ret) {
 			decon_err("skipped to disable decon\n");
@@ -1232,6 +1264,14 @@ static int decon_blank(int blank_mode, struct fb_info *info)
 		break;
 	case FB_BLANK_UNBLANK:
 		DISP_SS_EVENT_LOG(DISP_EVT_UNBLANK, &decon->sd, ktime_set(0, 0));
+#ifdef CONFIG_LCD_DOZE_MODE
+		if (decon->blank_pending) {
+			cancel_delayed_work_sync(&decon->blank_work);
+			decon->blank_pending = false;
+			decon_lpd_trig_reset(decon);
+			decon_lpd_unblock(decon);
+		}
+#endif
 		ret = decon_enable(decon);
 		if (ret) {
 			decon_err("skipped to enable decon\n");
@@ -1246,8 +1286,10 @@ static int decon_blank(int blank_mode, struct fb_info *info)
 	}
 
 blank_exit:
-	decon_lpd_trig_reset(decon);
-	decon_lpd_unblock(decon);
+	if (!keep_lpd_block) {
+		decon_lpd_trig_reset(decon);
+		decon_lpd_unblock(decon);
+	}
 	decon_info("%s -- blank_mode : %d, %d\n", __func__, blank_mode, ret);
 	return ret;
 }
@@ -3173,6 +3215,12 @@ static int decon_ioctl(struct fb_info *info, unsigned int cmd,
 		}
 		switch (decon->pwr_mode) {
 		case DECON_POWER_MODE_DOZE:
+			if (decon->blank_pending) {
+				cancel_delayed_work_sync(&decon->blank_work);
+				decon->blank_pending = false;
+				decon_lpd_trig_reset(decon);
+				decon_lpd_unblock(decon);
+			}
 			decon_simple_notifier_call_chain(DECON_EARLY_EVENT_DOZE, FB_BLANK_UNBLANK);
 			ret = decon_doze_enable(decon);
 			if (ret) {
@@ -3182,6 +3230,12 @@ static int decon_ioctl(struct fb_info *info, unsigned int cmd,
 			decon_simple_notifier_call_chain(DECON_EVENT_DOZE, FB_BLANK_UNBLANK);
 			break;
 		case DECON_POWER_MODE_DOZE_SUSPEND:
+			if (decon->blank_pending) {
+				cancel_delayed_work_sync(&decon->blank_work);
+				decon->blank_pending = false;
+				decon_lpd_trig_reset(decon);
+				decon_lpd_unblock(decon);
+			}
 			decon_simple_notifier_call_chain(DECON_EARLY_EVENT_DOZE, FB_BLANK_POWERDOWN);
 			ret = decon_doze_suspend(decon);
 			if (ret) {
@@ -4364,6 +4418,7 @@ static int decon_probe(struct platform_device *pdev)
 		goto fail_output_lock;
 	}
 	init_kthread_work(&decon->update_regs_work, decon_update_regs_handler);
+	INIT_DELAYED_WORK(&decon->blank_work, decon_blank_work_handler);
 
 	ret = decon_int_set_lcd_config(decon);
 	if (ret) {
@@ -4558,6 +4613,7 @@ static int decon_remove(struct platform_device *pdev)
 	struct decon_device *decon = platform_get_drvdata(pdev);
 	int i;
 
+	cancel_delayed_work_sync(&decon->blank_work);
 	pm_runtime_disable(dev);
 	decon_put_clocks(decon);
 
@@ -4582,6 +4638,8 @@ static void decon_shutdown(struct platform_device *pdev)
 	struct fb_info *fbinfo = decon->windows[decon->pdata->default_win]->fbinfo;
 
 	dev_info(decon->dev, "%s + state:%d\n", __func__, decon->state);
+
+	cancel_delayed_work_sync(&decon->blank_work);
 
 	if (!lock_fb_info(fbinfo)) {
 		decon_warn("%s: fblock is failed\n", __func__);

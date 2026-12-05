@@ -644,6 +644,8 @@ struct decon_device {
 	struct list_head		update_regs_list;
 	struct task_struct		*update_regs_thread;
 	struct kthread_worker		update_regs_worker;
+	struct delayed_work		blank_work;
+	bool				blank_pending;
 	struct kthread_work		update_regs_work;
 	struct mutex			lpd_lock;
 	struct work_struct		lpd_work;
