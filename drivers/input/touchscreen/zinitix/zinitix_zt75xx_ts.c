@@ -49,6 +49,11 @@
 #include <linux/vbus_notifier.h>
 #endif
 
+#if defined(CONFIG_FB)
+#include <linux/fb.h>
+#include "decon_notify.h"
+#endif
+
 #define CONFIG_INPUT_ENABLED
 #define SEC_FACTORY_TEST
 
@@ -267,6 +272,7 @@ struct reg_ioctl {
 #define ZT75XX_SET_AOD_W_REG				0x00AD
 #define ZT75XX_SET_AOD_H_REG				0x00AE
 #define ZT75XX_LPM_MODE_REG				0x00AF
+#define BT532_DT2W_MAX_INTERVAL			400	/* msec between two taps */
 
 #define ZT75XX_GET_AOD_X_REG				0x0191
 #define ZT75XX_GET_AOD_Y_REG				0x0192
@@ -677,11 +683,18 @@ struct bt532_ts_info {
 #ifdef CONFIG_VBUS_NOTIFIER
 	struct notifier_block vbus_nb;
 #endif
+#if defined(CONFIG_FB)
+	struct notifier_block fb_nb;
+	struct notifier_block decon_nb;
+#endif
 	u8 cover_type;
 	bool flip_enable;
 	bool spay_enable;
 	bool aod_enable;
 	bool sleep_mode;
+	bool fb_suspended;
+	u32 dt2w_last_ms;
+	int dt2w_fingers;
 	bool glove_touch;
 
 	unsigned int scrub_id;
@@ -2473,6 +2486,38 @@ static irqreturn_t bt532_touch_work(int irq, void *data)
 		goto out;
 	}
 
+	/*
+	 * Software double-tap-to-wake during AOD.
+	 *
+	 * The controller stays in normal scan mode so touch input is always
+	 * available; while the display is dozing, count touch-downs and turn
+	 * two taps within BT532_DT2W_MAX_INTERVAL into KEY_WAKEUP.  Swallow
+	 * the AOD coordinates so the framework only sees the wake key.
+	 */
+	if (info->fb_suspended && (info->aod_enable || info->spay_enable)) {
+		unsigned int ms = jiffies_to_msecs(jiffies);
+		u8 finger_cnt = info->touch_info.finger_cnt;
+
+		if (finger_cnt > 0 && info->dt2w_fingers == 0) {
+			if (info->dt2w_last_ms &&
+			    (ms - info->dt2w_last_ms) <= BT532_DT2W_MAX_INTERVAL) {
+				info->dt2w_last_ms = 0;
+				input_info(true, &client->dev,
+					"%s: AOD double-tap -> KEY_WAKEUP\n", __func__);
+				input_report_key(info->input_dev, KEY_WAKEUP, 1);
+				input_sync(info->input_dev);
+				input_report_key(info->input_dev, KEY_WAKEUP, 0);
+				input_sync(info->input_dev);
+			} else {
+				info->dt2w_last_ms = ms;
+			}
+		}
+		info->dt2w_fingers = finger_cnt;
+
+		clear_report_data(info);
+		goto out;
+	}
+
 	reported = false;
 	if(pdata->support_touchkey){
 		if (zinitix_bit_test(info->touch_info.status, BIT_ICON_EVENT)) {
@@ -2843,6 +2888,9 @@ static void bt532_ts_close(struct input_dev *dev)
 	if (info == NULL)
 		return;
 
+	if (info->sleep_mode)
+		return;
+
 	if (!info->info_work_done) {
 		input_err(true, &info->client->dev, "%s not finished info work\n", __func__);
 		return;
@@ -2918,6 +2966,86 @@ static void bt532_ts_close(struct input_dev *dev)
 	up(&info->work_lock);
 	return;
 }
+
+#if defined(CONFIG_FB)
+/*
+ * Modern AOSP/Lineage never closes the input device when the display
+ * turns off, so the input core never calls bt532_ts_close()/open().
+ * Keep the controller in normal scan mode and track the blank state
+ * here; the IRQ path turns AOD double-taps into KEY_WAKEUP.
+ */
+static int bt532_ts_fb_notifier(struct notifier_block *nb,
+		unsigned long event, void *data)
+{
+	struct fb_event *evdata = data;
+	struct bt532_ts_info *info =
+		container_of(nb, struct bt532_ts_info, fb_nb);
+	int *blank;
+
+	if ((evdata == NULL) || (evdata->data == NULL))
+		return 0;
+
+	if (event != FB_EVENT_BLANK)
+		return 0;
+
+	blank = evdata->data;
+
+	switch (*blank) {
+	case FB_BLANK_POWERDOWN:
+		if (!info->fb_suspended) {
+			info->fb_suspended = true;
+			info->dt2w_last_ms = 0;
+			info->dt2w_fingers = 0;
+			clear_report_data(info);
+		}
+		break;
+	case FB_BLANK_UNBLANK:
+	case FB_BLANK_NORMAL:
+		if (info->fb_suspended) {
+			info->fb_suspended = false;
+			info->dt2w_last_ms = 0;
+			info->dt2w_fingers = 0;
+		}
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+/*
+ * The display stays unblanked while it is in AOD/doze, so FB_EVENT_BLANK
+ * never fires there. The decon driver reports doze transitions on its own
+ * notifier chain; use them to arm software double-tap-to-wake while the
+ * controller keeps scanning normally.
+ */
+static int bt532_ts_decon_notifier(struct notifier_block *nb,
+		unsigned long event, void *data)
+{
+	struct bt532_ts_info *info =
+		container_of(nb, struct bt532_ts_info, decon_nb);
+	struct fb_event *evdata = data;
+	int blank;
+
+	if (event != DECON_EVENT_DOZE)
+		return NOTIFY_DONE;
+	if ((evdata == NULL) || (evdata->data == NULL))
+		return NOTIFY_DONE;
+
+	blank = *(int *)evdata->data;
+	if ((blank == FB_BLANK_UNBLANK) || (blank == FB_BLANK_POWERDOWN)) {
+		if (!info->fb_suspended) {
+			info->fb_suspended = true;
+			info->dt2w_last_ms = 0;
+			info->dt2w_fingers = 0;
+			clear_report_data(info);
+		}
+	}
+
+	return NOTIFY_DONE;
+}
+#endif /* CONFIG_FB */
 #endif	/* CONFIG_INPUT_ENABLED */
 
 #if defined(SEC_FACTORY_TEST) || defined(USE_MISC_DEVICE)
@@ -8583,6 +8711,16 @@ static int bt532_ts_probe(struct i2c_client *client,
 
 	if(pdata->support_lpm_mode){
 		device_init_wakeup(&client->dev, true);
+#if defined(CONFIG_FB)
+		info->fb_nb.notifier_call = bt532_ts_fb_notifier;
+		if (fb_register_client(&info->fb_nb))
+			input_err(true, &client->dev,
+					"Failed to register fb notifier\n");
+		info->decon_nb.notifier_call = bt532_ts_decon_notifier;
+		if (decon_register_notifier(&info->decon_nb))
+			input_err(true, &client->dev,
+					"Failed to register decon notifier\n");
+#endif
 	}
 
 #ifdef CONFIG_TRUSTONIC_TRUSTED_UI
@@ -8673,6 +8811,13 @@ static int bt532_ts_remove(struct i2c_client *client)
 	input_info(true, &client->dev, "Stopped esd timer\n");
 #endif
 	destroy_workqueue(esd_tmr_workqueue);
+#endif
+
+#if defined(CONFIG_FB)
+	if (pdata->support_lpm_mode) {
+		fb_unregister_client(&info->fb_nb);
+		decon_unregister_notifier(&info->decon_nb);
+	}
 #endif
 
 	if (info->irq)

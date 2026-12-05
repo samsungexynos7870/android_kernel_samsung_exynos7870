@@ -2,6 +2,8 @@
 # Makefile for the Zinitix Touchscreen driver
 #
 
+ccflags-y += -I$(srctree)/drivers/video/fbdev/exynos/decon_7870
+
 obj-$(CONFIG_TOUCHSCREEN_ZINITIX_BT532)	+= zinitix_bt532_ts.o
 obj-$(CONFIG_TOUCHSCREEN_ZINITIX_BT541C)	+= zinitix_bt532_ts.o
 obj-$(CONFIG_TOUCHSCREEN_ZINITIX_ZT75XX)	+= zinitix_bt532_ts.o
