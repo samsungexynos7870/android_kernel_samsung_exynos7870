@@ -372,6 +372,12 @@ static int dsim_panel_set_brightness(struct lcd_info *lcd, int force)
 
 	lcd->brightness = lcd->bd->props.brightness;
 
+#ifdef CONFIG_LCD_DOZE_MODE
+	/* Keep the panel at the doze brightness while the panel is in AOD. */
+	if (lcd->dsim != NULL && IS_DOZE(lcd->dsim->doze_state) && lcd->brightness > 20)
+		lcd->brightness = 20;
+#endif
+
 	lcd->bl = get_backlight_level_from_brightness(lcd->brightness);
 
 	if (!force && lcd->state != PANEL_STATE_RESUMED) {
@@ -1793,6 +1799,14 @@ static int dsim_panel_suspend(struct dsim_device *dsim)
 	struct lcd_info *lcd = dsim->priv.par;
 
 	dev_info(&lcd->ld->dev, "+ %s: %d\n", __func__, lcd->state);
+
+#ifdef CONFIG_LCD_DOZE_MODE
+	if (IS_DOZE(dsim->doze_state)) {
+		dev_info(&lcd->ld->dev, "%s: skip suspend in doze state(%d)\n",
+			__func__, dsim->doze_state);
+		return 0;
+	}
+#endif
 
 	if (lcd->state == PANEL_STATE_SUSPENED)
 		goto exit;
