@@ -309,9 +309,18 @@ exit:
 static int dsim_panel_set_acl(struct lcd_info *lcd, int force)
 {
 	int ret = 0, opr_status = OPR_STATUS_15P, acl_status = ACL_STATUS_ON;
+	unsigned int adaptive_control;
 	union acl_info acl_value;
 
-	opr_status = brightness_opr_table[!!lcd->adaptive_control][lcd->brightness];
+	/*
+	 * Keep the panel ACL/OPR off in normal use; it steps the whole
+	 * screen at brightness thresholds.  Keep it in doze so the AOD
+	 * brightness stays dim as intended.
+	 */
+	adaptive_control = lcd->adaptive_control;
+	if (lcd->dsim == NULL || !IS_DOZE(lcd->dsim->doze_state))
+		adaptive_control = ACL_STATUS_OFF;
+	opr_status = brightness_opr_table[!!adaptive_control][lcd->brightness];
 	acl_status = !!opr_status;
 
 	acl_value.enable = lcd->acl_table[acl_status][LDI_OFFSET_ACL];
@@ -1209,6 +1218,7 @@ static int s6e8aa5x01_probe(struct lcd_info *lcd)
 	lcd->state = PANEL_STATE_RESUMED;
 
 	lcd->temperature = NORMAL_TEMPERATURE;
+	/* The ACL/OPR is applied only in doze; see dsim_panel_set_acl. */
 	lcd->adaptive_control = ACL_STATUS_ON;
 	lcd->lux = -1;
 
