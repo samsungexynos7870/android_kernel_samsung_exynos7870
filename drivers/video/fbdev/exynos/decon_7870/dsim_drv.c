@@ -871,6 +871,14 @@ static int dsim_disable(struct dsim_device *dsim)
 	if (dsim->state == DSIM_STATE_SUSPEND)
 		goto exit;
 
+#ifdef CONFIG_LCD_DOZE_MODE
+	if (IS_DOZE(dsim->doze_state)) {
+		dsim_info("%s: keep DSI enabled in doze state(%d)\n",
+			__func__, dsim->doze_state);
+		goto exit;
+	}
+#endif
+
 	dsim_info("%s: ++\n", __func__);
 
 #ifdef CONFIG_DECON_MIPI_DSI_PKTGO
