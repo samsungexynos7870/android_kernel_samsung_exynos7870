@@ -45,13 +45,16 @@
 
 #define BCMFM_REG_RDS_SYS		0x00
 #define BCMFM_REG_FM_CTRL		0x01
+#define BCMFM_REG_RDS_CTL0		0x02
 #define BCMFM_REG_AUD_CTL0		0x05
 #define BCMFM_REG_SCH_CTL0		0x07
+#define BCMFM_REG_SEARCH_SNR		0x08
 #define BCMFM_REG_SCH_TUNE		0x09
 #define BCMFM_REG_FM_FREQ		0x0a
 #define BCMFM_REG_RSSI			0x0f
 #define BCMFM_REG_FM_RDS_MSK		0x10
 #define BCMFM_REG_FM_RDS_FLAG		0x12
+#define BCMFM_REG_RDS_WLINE		0x14
 #define BCMFM_REG_PCM_ROUTE		0x4d
 #define BCMFM_REG_RDS_DATA		0x80
 #define BCMFM_REG_SNR			0xdf
@@ -90,13 +93,18 @@
 #define BCMFM_FM_MASK_TUNE_FAIL		0x0002
 #define BCMFM_FM_MASK_RDS_DATA		0x0004
 
-#define BCMFM_FM_STEP_100KHZ		0x00
-#define BCMFM_FM_STEP_50KHZ		0x01
-#define BCMFM_FM_STEP_200KHZ		0x02
+#define BCMFM_FM_STEP_50KHZ		50
+#define BCMFM_FM_STEP_100KHZ		100
+#define BCMFM_FM_STEP_200KHZ		200
 
 #define BCMFM_FM_SCAN_METHOD_NORMAL	0x00
 #define BCMFM_FM_SCAN_DIRECT_MASK	0xf0
 #define BCMFM_FM_DEFAULT_RSSI_THRESH	105
+
+#define BCMFM_RDS_CTRL_FIFO_FLUSH	0x02
+#define BCMFM_RDS_WLINE_TUPLES		64
+#define BCMFM_FM_SEARCH_SNR		10
+#define BCMFM_FM_DEFAULT_VOLUME		255
 
 #define BCMFM_FM_ENABLE_DELAY_MS	300
 #define BCMFM_FM_TUNE_TIMEOUT_MS	4000
@@ -310,7 +318,8 @@ static int bcmfm_fm_reg_write(struct bcmfm *fm, u8 reg, const u8 *val,
 	if (len)
 		memcpy(cmd + 2, val, len);
 	rc = bcmfm_fm_cmd(fm, cmd, 2 + len, resp, sizeof(resp));
-	if (rc < 1 || resp[0] != 0)
+	if (rc < 3 || resp[0] != 0 || resp[1] != reg ||
+	    resp[2] != BCMFM_REG_WR)
 		return -EIO;
 	return 0;
 }
@@ -340,7 +349,8 @@ static int bcmfm_fm_reg_read(struct bcmfm *fm, u8 reg, u8 len, u8 *out,
 	cmd[1] = BCMFM_REG_RD;
 	cmd[2] = len;
 	rc = bcmfm_fm_cmd(fm, cmd, 3, resp, sizeof(resp));
-	if (rc < 3 || resp[0] != 0)
+	if (rc < 3 || resp[0] != 0 || resp[1] != reg ||
+	    resp[2] != BCMFM_REG_RD)
 		return -EIO;
 	n = rc - 3;
 	if (n > outsz)
@@ -371,7 +381,9 @@ static int bcmfm_fm_disable(struct bcmfm *fm)
 
 static int bcmfm_fm_set_band(struct bcmfm *fm, int band)
 {
+	u8 boundary[4] = { 0, 0, 0, 0 };
 	u8 ctrl;
+	u16 high = 0, low = 0;
 
 	switch (band) {
 	case BCMFM_BAND_WEST:
@@ -379,22 +391,33 @@ static int bcmfm_fm_set_band(struct bcmfm *fm, int band)
 		break;
 	case BCMFM_BAND_EAST:
 		ctrl = BCMFM_FM_CTRL_STEREO_AUTO | BCMFM_FM_CTRL_BAND_EAST;
+		high = 108000 - 64000;
+		low = 76000 - 64000;
+		boundary[0] = high & 0xff;
+		boundary[1] = high >> 8;
+		boundary[2] = low & 0xff;
+		boundary[3] = low >> 8;
 		break;
 	default:
 		return -EINVAL;
 	}
 
-	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_SEARCH_BOUND, 0) < 0)
+	if (bcmfm_fm_reg_write(fm, BCMFM_REG_SEARCH_BOUND, boundary,
+			       (u8)sizeof(boundary)) < 0)
 		return -EIO;
 	if (bcmfm_fm_reg_write8(fm, BCMFM_REG_FM_CTRL, ctrl) < 0)
 		return -EIO;
-	return bcmfm_fm_reg_write8(fm, BCMFM_REG_SCH_STEP,
-				   BCMFM_FM_STEP_100KHZ);
+	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_SCH_STEP,
+				 BCMFM_FM_STEP_100KHZ) < 0)
+		return -EIO;
+	return bcmfm_fm_reg_write16(fm, BCMFM_REG_SEARCH_SNR,
+				    BCMFM_FM_SEARCH_SNR);
 }
 
 static int bcmfm_fm_set_audio(struct bcmfm *fm, int i2s, int dac, int muted)
 {
-	u16 ctl = BCMFM_FM_AUD_ZMUTE_L_OFF | BCMFM_FM_AUD_ZMUTE_R_OFF;
+	u16 ctl = BCMFM_FM_AUD_RF_MUTE | BCMFM_FM_AUD_ZMUTE_L_OFF |
+		  BCMFM_FM_AUD_ZMUTE_R_OFF;
 
 	if (i2s)
 		ctl |= BCMFM_FM_AUD_I2S_ON;
@@ -422,7 +445,17 @@ static int bcmfm_fm_set_mute(struct bcmfm *fm, int mute)
 
 static int bcmfm_fm_set_volume(struct bcmfm *fm, u8 vol)
 {
-	return bcmfm_fm_reg_write8(fm, BCMFM_REG_VOLUME_CTRL, vol);
+	return bcmfm_fm_reg_write16(fm, BCMFM_REG_VOLUME_CTRL, vol);
+}
+
+static int bcmfm_fm_clear_flags(struct bcmfm *fm)
+{
+	u8 flags[2];
+
+	if (bcmfm_fm_reg_read(fm, BCMFM_REG_FM_RDS_FLAG, 2, flags,
+			      sizeof(flags)) < 2)
+		return -EIO;
+	return 0;
 }
 
 static int bcmfm_fm_wait_tune(struct bcmfm *fm, int timeout_ms, u16 *flags)
@@ -451,6 +484,8 @@ static int bcmfm_fm_tune(struct bcmfm *fm, unsigned int khz)
 
 	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_FM_FREQ, khz - 64000) < 0)
 		return -EIO;
+	if (bcmfm_fm_clear_flags(fm) < 0)
+		return -EIO;
 	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_FM_RDS_MSK,
 				 BCMFM_FM_MASK_TUNE_CMPL |
 				 BCMFM_FM_MASK_TUNE_FAIL) < 0)
@@ -462,6 +497,10 @@ static int bcmfm_fm_tune(struct bcmfm *fm, unsigned int khz)
 		return -EIO;
 	if (flags & BCMFM_FM_MASK_TUNE_FAIL)
 		return -EIO;
+	if (fm->rds &&
+	    bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_CTL0,
+				BCMFM_RDS_CTRL_FIFO_FLUSH) < 0)
+		return -EIO;
 	return 0;
 }
 
@@ -469,6 +508,7 @@ static int bcmfm_fm_seek(struct bcmfm *fm, unsigned int start_khz, int up,
 			 unsigned int *found_khz)
 {
 	u16 flags = 0;
+	u16 reg = 0;
 	u8 sch_ctl;
 
 	if (bcmfm_fm_reg_write8(fm, BCMFM_REG_SEARCH_METH,
@@ -480,7 +520,10 @@ static int bcmfm_fm_seek(struct bcmfm *fm, unsigned int start_khz, int up,
 		  ((up ? BCMFM_FM_SCAN_UP : 0) & BCMFM_FM_SCAN_DIRECT_MASK);
 	if (bcmfm_fm_reg_write8(fm, BCMFM_REG_SCH_CTL0, sch_ctl) < 0)
 		return -EIO;
-	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_FM_FREQ, start_khz - 64000) < 0)
+	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_FM_FREQ,
+				 start_khz - 64000) < 0)
+		return -EIO;
+	if (bcmfm_fm_clear_flags(fm) < 0)
 		return -EIO;
 	if (bcmfm_fm_reg_write16(fm, BCMFM_REG_FM_RDS_MSK,
 				 BCMFM_FM_MASK_TUNE_CMPL |
@@ -493,19 +536,25 @@ static int bcmfm_fm_seek(struct bcmfm *fm, unsigned int start_khz, int up,
 		return -EIO;
 	if (flags & BCMFM_FM_MASK_TUNE_FAIL)
 		return -EIO;
-
-	return bcmfm_fm_reg_read(fm, BCMFM_REG_FM_FREQ, 2, (u8 *)found_khz,
-				 sizeof(*found_khz)) < 2 ? -EIO : 0;
+	if (bcmfm_fm_reg_read(fm, BCMFM_REG_FM_FREQ, 2, (u8 *)&reg,
+			      sizeof(reg)) < 2)
+		return -EIO;
+	*found_khz = (unsigned int)reg + 64000;
+	if (fm->rds &&
+	    bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_CTL0,
+				BCMFM_RDS_CTRL_FIFO_FLUSH) < 0)
+		return -EIO;
+	return 0;
 }
 
 static int bcmfm_fm_get_rssi(struct bcmfm *fm, int *rssi)
 {
-	s8 val;
+	u8 val;
 
-	if (bcmfm_fm_reg_read(fm, BCMFM_REG_RSSI, 1, (u8 *)&val,
+	if (bcmfm_fm_reg_read(fm, BCMFM_REG_RSSI, 1, &val,
 			      sizeof(val)) < 1)
 		return -EIO;
-	*rssi = val;
+	*rssi = -(int)((0x80 - val) & 0x7f);
 	return 0;
 }
 
@@ -531,7 +580,15 @@ static int bcmfm_fm_enable_rds(struct bcmfm *fm, int on)
 		val |= BCMFM_FM_SYS_RDS_ON;
 	else
 		val &= ~BCMFM_FM_SYS_RDS_ON;
-	return bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_SYS, val);
+	if (bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_SYS, val) < 0)
+		return -EIO;
+	if (bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_CTL0,
+				BCMFM_RDS_CTRL_FIFO_FLUSH) < 0)
+		return -EIO;
+	if (on && bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_WLINE,
+				      BCMFM_RDS_WLINE_TUPLES) < 0)
+		return -EIO;
+	return 0;
 }
 
 static int bcmfm_fm_read_rds(struct bcmfm *fm, u8 *buf, int bufsz)
@@ -646,13 +703,20 @@ static int bcmfm_power_up_locked(struct bcmfm *fm)
 		fm->chip_name[n] = '\0';
 	}
 
-	ret = bcmfm_fm_enable(fm, 1);
+	ret = bcmfm_fm_enable(fm, 0);
+	if (ret < 0)
+		goto err_power;
+	ret = bcmfm_fm_reg_write8(fm, BCMFM_REG_RDS_CTL0,
+				  BCMFM_RDS_CTRL_FIFO_FLUSH);
 	if (ret < 0)
 		goto err_power;
 	ret = bcmfm_fm_set_band(fm, fm->band);
 	if (ret < 0)
 		goto err_power;
 	ret = bcmfm_fm_set_audio(fm, 1, 0, 0);
+	if (ret < 0)
+		goto err_power;
+	ret = bcmfm_fm_set_volume(fm, BCMFM_FM_DEFAULT_VOLUME);
 	if (ret < 0)
 		goto err_power;
 	ret = bcmfm_fm_set_pins(fm, bcmfm_default_pins);
@@ -691,7 +755,7 @@ static void bcmfm_power_down_locked(struct bcmfm *fm)
 static int bcmfm_freq_valid(int band, unsigned int khz)
 {
 	if (band == BCMFM_BAND_EAST)
-		return khz >= 76000 && khz <= 90000;
+		return khz >= 76000 && khz <= 108000;
 	return khz >= 87500 && khz <= 108000;
 }
 
@@ -727,6 +791,8 @@ static int bcmfm_seek_locked(struct bcmfm *fm, struct bcmfm_seek *seek)
 	ret = bcmfm_fm_seek(fm, start, seek->up != 0, &found);
 	if (ret < 0)
 		return ret;
+	if (!bcmfm_freq_valid(fm->band, found))
+		return -EIO;
 
 	seek->freq_khz = found;
 	fm->freq_khz = found;
