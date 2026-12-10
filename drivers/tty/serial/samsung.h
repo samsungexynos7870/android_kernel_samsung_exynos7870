@@ -13,6 +13,7 @@
 */
 
 #include <linux/pm_qos.h>
+#include <linux/types.h>
 
 #define S3C24XX_UART_PORT_RESUME		0x0
 #define S3C24XX_UART_PORT_SUSPEND		0x3
@@ -60,6 +61,7 @@ struct s3c24xx_uart_port {
 	struct list_head		node;
 	unsigned char			rx_claimed;
 	unsigned char			tx_claimed;
+	bool				fm_owned;
 	unsigned long			baudclk_rate;
 
 	unsigned int			rx_irq;

@@ -11,6 +11,7 @@ menuconfig RADIO_ADAPTERS
 	  Say Y here to enable selecting AM/FM radio adapters.
 
 source "drivers/media/radio/si47xx/Kconfig"
+source "drivers/media/radio/bcm43xx_fm/Kconfig"
 
 if RADIO_ADAPTERS && VIDEO_V4L2
 

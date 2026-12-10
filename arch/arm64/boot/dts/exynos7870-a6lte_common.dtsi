@@ -72,6 +72,13 @@
 		status = "okay";
 	};
 
+	bcm43xx_fm: fmradio {
+		compatible = "samsung,bcm43xx-fm";
+		samsung,uart-line = <0>;
+		firmware-name = "bcm4345C5_V0069.0172.hcd";
+		status = "okay";
+	};
+
 	serial_1: uart@13800000 {
 		status = "disabled";
 	};

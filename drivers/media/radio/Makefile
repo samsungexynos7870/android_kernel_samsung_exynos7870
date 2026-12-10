@@ -35,6 +35,7 @@ obj-$(CONFIG_RADIO_WL128X) += wl128x/
 obj-$(CONFIG_RADIO_TEA575X) += tea575x.o
 obj-$(CONFIG_USB_RAREMONO) += radio-raremono.o
 obj-$(CONFIG_FM_SI47XX)		+= si47xx/
+obj-$(CONFIG_BCM43XX_FM)		+= bcm43xx_fm/
 
 shark2-objs := radio-shark2.o radio-tea5777.o
 

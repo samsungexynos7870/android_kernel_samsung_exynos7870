@@ -41,6 +41,8 @@
 #include <linux/serial_core.h>
 #include <linux/serial.h>
 #include <linux/serial_s3c.h>
+#include <linux/bcm43xx_fm.h>
+#include <linux/jiffies.h>
 #include <linux/delay.h>
 #include <linux/clk.h>
 #include <linux/suspend.h>
@@ -782,6 +784,9 @@ static int s3c24xx_serial_startup(struct uart_port *port)
 	struct s3c24xx_uart_port *ourport = to_ourport(port);
 	int ret;
 
+	if (ourport->fm_owned)
+		return -EBUSY;
+
 	dbg("s3c24xx_serial_startup: port=%p (%08llx,%p)\n",
 	    port, (unsigned long long)port->mapbase, port->membase);
 
@@ -830,6 +835,9 @@ static int s3c64xx_serial_startup(struct uart_port *port)
 {
 	struct s3c24xx_uart_port *ourport = to_ourport(port);
 	int ret;
+
+	if (ourport->fm_owned)
+		return -EBUSY;
 
 	dbg("s3c64xx_serial_startup: port=%p (%08llx,%p)\n",
 	    port, (unsigned long long)port->mapbase, port->membase);
@@ -1629,6 +1637,125 @@ static ssize_t s3c24xx_serial_show_clksrc(struct device *dev,
 
 static DEVICE_ATTR(clock_source, S_IRUGO, s3c24xx_serial_show_clksrc, NULL);
 #endif
+
+/*
+ * FM radio raw UART access
+ *
+ * The Broadcom FM tuner is driven through HCI vendor commands on the
+ * Bluetooth UART. While the FM driver owns the port the tty must stay
+ * closed, so this mode performs polled I/O and rejects tty opens through
+ * the fm_owned flag.
+ */
+struct uart_port *s3c24xx_serial_fm_claim(unsigned int line)
+{
+	struct s3c24xx_uart_port *ourport;
+	struct uart_port *port;
+	struct ktermios termios;
+	struct ktermios old;
+	unsigned long flags;
+
+	if (line >= ARRAY_SIZE(s3c24xx_serial_ports))
+		return ERR_PTR(-EINVAL);
+
+	ourport = &s3c24xx_serial_ports[line];
+	port = &ourport->port;
+
+	if (!port->membase)
+		return ERR_PTR(-ENODEV);
+
+	spin_lock_irqsave(&port->lock, flags);
+	if (ourport->fm_owned || ourport->rx_claimed || ourport->tx_claimed ||
+	    (port->state && port->state->port.tty)) {
+		spin_unlock_irqrestore(&port->lock, flags);
+		return ERR_PTR(-EBUSY);
+	}
+	ourport->fm_owned = true;
+	spin_unlock_irqrestore(&port->lock, flags);
+
+	uart_clock_enable(ourport);
+
+	if (s3c24xx_serial_has_interrupt_mask(port))
+		wr_regl(port, S3C64XX_UINTM, 0xf);
+	rx_enabled(port) = 0;
+	tx_enabled(port) = 0;
+	s3c24xx_serial_resetport(port, s3c24xx_port_to_cfg(port));
+
+	memset(&termios, 0, sizeof(termios));
+	memset(&old, 0, sizeof(old));
+	termios.c_cflag = CS8 | CREAD | CLOCAL | CRTSCTS;
+	tty_termios_encode_baud_rate(&termios, 115200, 115200);
+	port->ops->set_termios(port, &termios, &old);
+
+	return port;
+}
+EXPORT_SYMBOL_GPL(s3c24xx_serial_fm_claim);
+
+void s3c24xx_serial_fm_release(struct uart_port *port)
+{
+	struct s3c24xx_uart_port *ourport = to_ourport(port);
+	unsigned long flags;
+
+	if (!ourport->fm_owned)
+		return;
+
+	if (s3c24xx_serial_has_interrupt_mask(port))
+		wr_regl(port, S3C64XX_UINTM, 0xf);
+
+	uart_clock_disable(ourport);
+
+	spin_lock_irqsave(&port->lock, flags);
+	ourport->fm_owned = false;
+	spin_unlock_irqrestore(&port->lock, flags);
+}
+EXPORT_SYMBOL_GPL(s3c24xx_serial_fm_release);
+
+int s3c24xx_serial_fm_write(struct uart_port *port, const u8 *buf,
+			    int len, int timeout_ms)
+{
+	struct s3c24xx_uart_port *ourport = to_ourport(port);
+	unsigned long limit = jiffies + msecs_to_jiffies(timeout_ms);
+	int sent = 0;
+
+	while (sent < len) {
+		unsigned int ufstat = rd_regl(port, S3C2410_UFSTAT);
+
+		if (!(ufstat & ourport->info->tx_fifofull)) {
+			wr_regb(port, S3C2410_UTXH, buf[sent]);
+			sent++;
+		} else if (time_after(jiffies, limit)) {
+			break;
+		} else {
+			cpu_relax();
+		}
+	}
+
+	return sent;
+}
+EXPORT_SYMBOL_GPL(s3c24xx_serial_fm_write);
+
+int s3c24xx_serial_fm_read(struct uart_port *port, u8 *buf,
+			   int len, int timeout_ms)
+{
+	struct s3c24xx_uart_port *ourport = to_ourport(port);
+	unsigned long limit = jiffies + msecs_to_jiffies(timeout_ms);
+	int got = 0;
+
+	while (got < len) {
+		unsigned int ufstat = rd_regl(port, S3C2410_UFSTAT);
+
+		if (s3c24xx_serial_rx_fifocnt(ourport, ufstat) > 0) {
+			buf[got] = rd_regb(port, S3C2410_URXH);
+			got++;
+		} else if (time_after(jiffies, limit)) {
+			break;
+		} else {
+			cpu_relax();
+		}
+	}
+
+	return got;
+}
+EXPORT_SYMBOL_GPL(s3c24xx_serial_fm_read);
 
 /* Device driver serial port probe */
 

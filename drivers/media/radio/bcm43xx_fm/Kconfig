@@ -1,0 +1,8 @@
+config BCM43XX_FM
+	tristate "Broadcom BCM43xx combo-chip FM radio"
+	depends on BT_BCM43XX && SERIAL_SAMSUNG
+	help
+	  Say Y here to support the FM tuner inside the Broadcom BCM43xx
+	  combo chip. The tuner is controlled through HCI vendor commands
+	  on the shared Bluetooth UART and exposes /dev/radio0 with the
+	  Samsung FM radio ioctl API.

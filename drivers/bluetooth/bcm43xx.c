@@ -34,6 +34,7 @@
 #include <linux/of_gpio.h>
 #include <linux/of.h>
 #include <linux/serial_s3c.h>
+#include <linux/bcm43xx_fm.h>
 #include <soc/samsung/exynos-powermode.h>
 
 //#include <../../arch/arm/include/asm/mach-types.h>
@@ -159,7 +160,7 @@ static ssize_t dtv_ctrl_state_store(struct device *dev, struct device_attribute 
 static DEVICE_ATTR(fm_dtv_ctrl, 0660, dtv_ctrl_state_show, dtv_ctrl_state_store);
 #endif
 
-static int bcm43xx_bt_rfkill_set_power(void *data, bool blocked)
+static int bcm43xx_bt_set_power(bool blocked)
 {
 	/* rfkill_ops callback. Turn transmitter on when blocked is false */
 	if (!blocked) {
@@ -196,9 +197,47 @@ static int bcm43xx_bt_rfkill_set_power(void *data, bool blocked)
 	return 0;
 }
 
+static int bcm43xx_bt_rfkill_set_power(void *data, bool blocked)
+{
+	return bcm43xx_bt_set_power(blocked);
+}
+
 static const struct rfkill_ops bcm43xx_bt_rfkill_ops = {
 	.set_block = bcm43xx_bt_rfkill_set_power,
 };
+
+bool bcm43xx_bt_is_enabled(void)
+{
+	return bt_rfkill && !rfkill_blocked(bt_rfkill);
+}
+EXPORT_SYMBOL_GPL(bcm43xx_bt_is_enabled);
+
+int bcm43xx_fm_power_cycle(void)
+{
+	int ret;
+
+	if (!bt_rfkill)
+		return -ENODEV;
+	if (!rfkill_blocked(bt_rfkill))
+		return -EBUSY;
+
+	bcm43xx_bt_set_power(true);
+	msleep(200);
+	ret = bcm43xx_bt_set_power(false);
+	if (ret)
+		return ret;
+	msleep(300);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(bcm43xx_fm_power_cycle);
+
+void bcm43xx_fm_power_off(void)
+{
+	if (bt_rfkill)
+		bcm43xx_bt_set_power(true);
+}
+EXPORT_SYMBOL_GPL(bcm43xx_fm_power_off);
 
 #ifdef BT_LPM_ENABLE
 static void set_wake_locked(int wake)
