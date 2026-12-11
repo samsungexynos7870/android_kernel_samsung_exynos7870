@@ -29,6 +29,7 @@
 #include <linux/bpf.h>
 #include <linux/frame.h>
 #include <linux/rbtree_latch.h>
+#include <linux/btf.h>
 #include <linux/kallsyms.h>
 #include <linux/rcupdate.h>
 
@@ -149,6 +150,13 @@ struct bpf_prog *bpf_prog_realloc(struct bpf_prog *fp_old, unsigned int size,
 
 void __bpf_prog_free(struct bpf_prog *fp)
 {
+#ifdef CONFIG_BPF_SYSCALL
+	if (fp->aux) {
+		if (fp->aux->btf)
+			btf_put(fp->aux->btf);
+		kfree(fp->aux->line_info);
+	}
+#endif
 	kfree(fp->aux);
 	vfree(fp);
 }

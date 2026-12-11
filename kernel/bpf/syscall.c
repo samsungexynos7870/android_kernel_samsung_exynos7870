@@ -1071,7 +1071,98 @@ EXPORT_SYMBOL_GPL(bpf_prog_get_type);
 /* last field in 'union bpf_attr' used by this command */
 #define	BPF_PROG_LOAD_LAST_FIELD prog_token_fd
 
-static int bpf_prog_load(union bpf_attr *attr)
+static int check_uarg_tail_zero(void __user *uaddr, size_t expected_size,
+				size_t actual_size);
+
+/* libbpf can retry an extended record after learning our record size. */
+static int bpf_copy_info_record(void *dst, u32 size, void __user *src,
+				u32 rec_size, u32 __user *u_rec_size)
+{
+	int err;
+
+	if (!access_ok(VERIFY_READ, src, rec_size))
+		return -EFAULT;
+
+	err = check_uarg_tail_zero(src, size, rec_size);
+	if (err == -E2BIG && put_user(size, u_rec_size))
+		return -EFAULT;
+	if (err)
+		return err;
+	return copy_from_user(dst, src, size) ? -EFAULT : 0;
+}
+
+static bool bpf_info_rec_size_valid(u32 rec_size, size_t size)
+{
+	return rec_size >= size && rec_size <= 252 &&
+	       !(rec_size % sizeof(u32));
+}
+
+static int bpf_prog_load_btf(struct bpf_prog *prog, const union bpf_attr *attr,
+			     union bpf_attr __user *uattr)
+{
+	struct bpf_prog_aux *aux = prog->aux;
+	const struct btf_type *type;
+	struct bpf_func_info *func = &aux->func_info;
+	struct bpf_line_info *line;
+	u32 nlines = attr->line_info_cnt;
+	u32 line_rec_size = attr->line_info_rec_size;
+	char __user *lines = u64_to_ptr(attr->line_info);
+	struct btf *btf;
+	u32 i;
+	int err;
+
+	if (!attr->func_info_cnt && !nlines)
+		return 0;
+
+	/* The verifier in this tree supports one entry function per program. */
+	if (attr->func_info_cnt > 1 || nlines > prog->len ||
+	    (attr->func_info_cnt &&
+	     !bpf_info_rec_size_valid(attr->func_info_rec_size, sizeof(*func))) ||
+	    (nlines && !bpf_info_rec_size_valid(line_rec_size, sizeof(*line))))
+		return -EINVAL;
+
+	btf = btf_get_by_fd(attr->prog_btf_fd);
+	if (IS_ERR(btf))
+		return PTR_ERR(btf);
+	aux->btf = btf;
+
+	if (attr->func_info_cnt) {
+		err = bpf_copy_info_record(func, sizeof(*func), u64_to_ptr(attr->func_info),
+				   attr->func_info_rec_size, &uattr->func_info_rec_size);
+		if (err)
+			return err;
+
+		type = btf_type_by_id(btf, func->type_id);
+		if (func->insn_off || !type || BTF_INFO_KIND(type->info) != BTF_KIND_FUNC)
+			return -EINVAL;
+	}
+
+	if (!nlines)
+		return 0;
+	if (!access_ok(VERIFY_READ, lines, nlines * line_rec_size))
+		return -EFAULT;
+
+	aux->line_info = kmalloc_array(nlines, sizeof(*line), GFP_KERNEL);
+	if (!aux->line_info)
+		return -ENOMEM;
+
+	for (i = 0; i < nlines; i++, lines += line_rec_size) {
+		line = &aux->line_info[i];
+		err = bpf_copy_info_record(line, sizeof(*line), lines, line_rec_size,
+				   &uattr->line_info_rec_size);
+		if (err)
+			return err;
+		if ((i ? line->insn_off <= line[-1].insn_off : line->insn_off != 0) ||
+		    line->insn_off >= prog->len || !prog->insnsi[line->insn_off].code ||
+		    !btf_name_by_offset(btf, line->file_name_off) ||
+		    !btf_name_by_offset(btf, line->line_off))
+			return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 {
 	enum bpf_prog_type type = attr->prog_type;
 	struct bpf_prog *prog;
@@ -1141,6 +1232,10 @@ static int bpf_prog_load(union bpf_attr *attr)
 
 	prog->aux->load_time = ktime_to_ns(ktime_get_boottime()); //ktime_get_boot_ns();
 	err = bpf_obj_name_cpy(prog->aux->name, attr->prog_name);
+	if (err)
+		goto free_prog;
+
+	err = bpf_prog_load_btf(prog, attr, uattr);
 	if (err)
 		goto free_prog;
 
@@ -1791,7 +1886,7 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 				       cmd == BPF_MAP_LOOKUP_AND_DELETE_BATCH);
 		break;
 	case BPF_PROG_LOAD:
-		err = bpf_prog_load(&attr);
+		err = bpf_prog_load(&attr, uattr);
 		break;
 	case BPF_OBJ_PIN:
 		err = bpf_obj_pin(&attr);

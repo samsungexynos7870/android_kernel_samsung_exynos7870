@@ -226,6 +226,9 @@ struct bpf_prog_aux {
 	struct list_head ksym_lnode;
 	const struct bpf_verifier_ops *ops;
 	struct bpf_map **used_maps;
+	struct btf *btf;
+	struct bpf_func_info func_info;
+	struct bpf_line_info *line_info;
 	struct bpf_prog *prog;
 	struct user_struct *user;
 	u64 load_time; /* ns since boottime */

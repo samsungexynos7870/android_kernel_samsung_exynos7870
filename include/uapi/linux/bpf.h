@@ -1060,6 +1060,18 @@ struct xdp_md {
 
 #define BPF_TAG_SIZE	8
 
+struct bpf_func_info {
+	__u32 insn_off;
+	__u32 type_id;
+};
+
+struct bpf_line_info {
+	__u32 insn_off;
+	__u32 file_name_off;
+	__u32 line_off;
+	__u32 line_col;
+};
+
 struct bpf_prog_info {
 	__u32 type;
 	__u32 id;

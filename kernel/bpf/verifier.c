@@ -14,6 +14,8 @@
 #include <linux/types.h>
 #include <linux/slab.h>
 #include <linux/bpf.h>
+#include <linux/btf.h>
+#include <uapi/linux/btf.h>
 #include <linux/bpf_verifier.h>
 #include <linux/filter.h>
 #include <net/netlink.h>
@@ -3975,6 +3977,22 @@ static void free_states(struct bpf_verifier_env *env)
 	kfree(env->explored_states);
 }
 
+static void verbose_btf_entry(const struct bpf_prog_aux *aux)
+{
+	const struct btf_type *func;
+	const struct bpf_line_info *line = aux->line_info;
+
+	if (aux->func_info.type_id) {
+		func = btf_type_by_id(aux->btf, aux->func_info.type_id);
+		verbose("BTF function: %s\n",
+			btf_name_by_offset(aux->btf, func->name_off));
+	}
+	if (line)
+		verbose("BTF source: %s:%u\n",
+			btf_name_by_offset(aux->btf, line->file_name_off),
+			line->line_col >> 10);
+}
+
 int bpf_check(struct bpf_prog **prog, union bpf_attr *attr)
 {
 	char __user *log_ubuf = NULL;
@@ -4027,6 +4045,9 @@ int bpf_check(struct bpf_prog **prog, union bpf_attr *attr)
 		env->strict_alignment = true;
 	else
 		env->strict_alignment = false;
+
+	if (log_level && env->prog->aux->btf)
+		verbose_btf_entry(env->prog->aux);
 
 	ret = replace_map_fd_with_map_ptr(env);
 	if (ret < 0)
