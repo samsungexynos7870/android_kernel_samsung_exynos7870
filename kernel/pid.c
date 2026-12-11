@@ -40,6 +40,7 @@
 #include <linux/proc_ns.h>
 #include <linux/proc_fs.h>
 #include <linux/anon_inodes.h>
+#include <linux/poll.h>
 
 #define pid_hashfn(nr, ns)	\
 	hash_long((unsigned long)nr + (unsigned long)ns, pidhash_shift)
@@ -55,8 +56,24 @@ static int pidfd_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static unsigned int pidfd_poll(struct file *file, poll_table *pts)
+{
+	struct pid *pid = file->private_data;
+	struct task_struct *task;
+	unsigned int flags = 0;
+
+	poll_wait(file, &pid->wait_pidfd, pts);
+	rcu_read_lock();
+	task = pid_task(pid, PIDTYPE_PID);
+	if (!task || (task->exit_state && thread_group_empty(task)))
+		flags = POLLIN | POLLRDNORM;
+	rcu_read_unlock();
+	return flags;
+}
+
 const struct file_operations pidfd_fops = {
 	.release = pidfd_release,
+	.poll = pidfd_poll,
 };
 
 #endif
@@ -345,6 +362,7 @@ struct pid *alloc_pid(struct pid_namespace *ns)
 	atomic_set(&pid->count, 1);
 	for (type = 0; type < PIDTYPE_MAX; ++type)
 		INIT_HLIST_HEAD(&pid->tasks[type]);
+	init_waitqueue_head(&pid->wait_pidfd);
 
 	upid = pid->numbers + ns->level;
 	spin_lock_irq(&pidmap_lock);
