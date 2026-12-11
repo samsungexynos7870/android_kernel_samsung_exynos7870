@@ -76,6 +76,32 @@ const struct file_operations pidfd_fops = {
 	.poll = pidfd_poll,
 };
 
+SYSCALL_DEFINE2(pidfd_open, pid_t, nr, unsigned int, flags)
+{
+	struct pid *pid;
+	struct task_struct *task;
+	int ret = 0;
+
+	if (flags || nr <= 0)
+		return -EINVAL;
+	pid = find_get_pid(nr);
+	if (!pid)
+		return -ESRCH;
+	rcu_read_lock();
+	task = pid_task(pid, PIDTYPE_PID);
+	if (!task || !thread_group_leader(task))
+		ret = -EINVAL;
+	rcu_read_unlock();
+	if (!ret) {
+		get_pid(pid);
+		ret = anon_inode_getfd("[pidfd]", &pidfd_fops, pid,
+							   O_RDWR | O_CLOEXEC);
+		if (ret < 0)
+			put_pid(pid);
+	}
+	put_pid(pid);
+	return ret;
+}
 #endif
 
 int pid_max = PID_MAX_DEFAULT;
