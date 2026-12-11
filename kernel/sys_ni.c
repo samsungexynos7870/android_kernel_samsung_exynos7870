@@ -242,3 +242,5 @@ cond_syscall(sys_seccomp);
 cond_syscall(sys_bpf);
 
 cond_syscall(sys_userfaultfd);
+cond_syscall(sys_pidfd_open);
+cond_syscall(sys_pidfd_send_signal);
