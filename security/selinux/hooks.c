@@ -3369,7 +3369,7 @@ int ioctl_has_perm(const struct cred *cred, struct file *file,
 		return 0;
 
 	rc = avc_has_extended_perms(ssid, isec->sid, isec->sclass,
-			requested, driver, xperm, &ad);
+			requested, driver, AVC_EXT_IOCTL, xperm, &ad);
 out:
 	return rc;
 }
@@ -4914,6 +4914,22 @@ static int selinux_tun_dev_open(void *security)
 	return 0;
 }
 
+static int nlmsg_sock_has_extended_perms(struct sock *sk, u32 perm, u16 type)
+{
+	struct sk_security_struct *sksec = sk->sk_security;
+	struct lsm_network_audit net = { .sk = sk };
+	struct common_audit_data ad = {
+		.type = LSM_AUDIT_DATA_NET,
+		.u.net = &net,
+	};
+
+	if (sksec->sid == SECINITSID_KERNEL)
+		return 0;
+
+	return avc_has_extended_perms(current_sid(), sksec->sid, sksec->sclass,
+				      perm, type >> 8, AVC_EXT_NLMSG, type & 0xff, &ad);
+}
+
 static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
 {
 	int rc = 0;
@@ -4922,6 +4938,7 @@ static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
 	unsigned char *data = skb->data;
 	struct nlmsghdr *nlh;
 	struct sk_security_struct *sksec = sk->sk_security;
+	bool netlink_xperm = READ_ONCE(selinux_policycap_netlink_xperm);
 	u16 sclass = sksec->sclass;
 	u32 perm;
 
@@ -4937,9 +4954,14 @@ static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
 		if (nlh->nlmsg_len < NLMSG_HDRLEN || nlh->nlmsg_len > data_len)
 			return 0;
 
-		rc = selinux_nlmsg_lookup(sclass, nlh->nlmsg_type, &perm);
+		rc = selinux_nlmsg_lookup(sclass, nlh->nlmsg_type, &perm,
+					 netlink_xperm);
 		if (rc == 0) {
-			rc = sock_has_perm(current, sk, perm);
+			if (netlink_xperm)
+				rc = nlmsg_sock_has_extended_perms(sk, perm,
+								   nlh->nlmsg_type);
+			else
+				rc = sock_has_perm(current, sk, perm);
 			if (rc)
 				return rc;
 		} else if (rc == -EINVAL) {

@@ -479,6 +479,13 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
 			printk(KERN_ERR "SELinux: avtab: truncated entry\n");
 			return rc;
 		}
+		if (xperms.specified != AVTAB_XPERMS_IOCTLFUNCTION &&
+		    xperms.specified != AVTAB_XPERMS_IOCTLDRIVER &&
+		    xperms.specified != AVTAB_XPERMS_NLMSG) {
+			printk(KERN_ERR "SELinux: avtab: unsupported extended permission type %u\n",
+			       xperms.specified);
+			return -EINVAL;
+		}
 		rc = next_entry(&xperms.driver, fp, sizeof(u8));
 		if (rc) {
 			printk(KERN_ERR "SELinux: avtab: truncated entry\n");

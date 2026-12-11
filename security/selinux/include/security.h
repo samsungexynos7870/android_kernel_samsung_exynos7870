@@ -75,6 +75,7 @@ enum {
 	POLICYDB_CAPABILITY_OPENPERM,
 	POLICYDB_CAPABILITY_REDHAT1,
 	POLICYDB_CAPABILITY_ALWAYSNETWORK,
+	POLICYDB_CAPABILITY_NETLINK_XPERM = 9,
 	__POLICYDB_CAPABILITY_MAX
 };
 #define POLICYDB_CAPABILITY_MAX (__POLICYDB_CAPABILITY_MAX - 1)
@@ -82,6 +83,7 @@ enum {
 extern int selinux_policycap_netpeer;
 extern int selinux_policycap_openperm;
 extern int selinux_policycap_alwaysnetwork;
+extern bool selinux_policycap_netlink_xperm;
 
 /*
  * type_datum properties
@@ -123,6 +125,7 @@ struct extended_perms_data {
 struct extended_perms_decision {
 	u8 used;
 	u8 driver;
+	u8 base_perm;
 	struct extended_perms_data *allowed;
 	struct extended_perms_data *auditallow;
 	struct extended_perms_data *dontaudit;
@@ -130,6 +133,7 @@ struct extended_perms_decision {
 
 struct extended_perms {
 	u16 len;	/* length associated decision chain */
+	u8 base_perms;
 	struct extended_perms_data drivers; /* flag drivers that are used */
 };
 
@@ -147,7 +151,8 @@ void security_compute_av(u32 ssid, u32 tsid,
 			 struct extended_perms *xperms);
 
 void security_compute_xperms_decision(u32 ssid, u32 tsid, u16 tclass,
-			 u8 driver, struct extended_perms_decision *xpermd);
+			 u8 driver, u8 base_perm,
+			 struct extended_perms_decision *xpermd);
 
 void security_compute_av_user(u32 ssid, u32 tsid,
 			     u16 tclass, struct av_decision *avd);
@@ -267,7 +272,8 @@ extern struct path selinux_null;
 extern struct vfsmount *selinuxfs_mount;
 extern void selnl_notify_setenforce(int val);
 extern void selnl_notify_policyload(u32 seqno);
-extern int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm);
+extern int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm,
+			      bool netlink_xperm);
 
 #endif /* _SELINUX_SECURITY_H_ */
 

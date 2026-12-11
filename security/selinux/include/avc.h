@@ -143,6 +143,9 @@ static inline int avc_audit(u32 ssid, u32 tsid,
 
 #define AVC_STRICT 1 /* Ignore permissive mode. */
 #define AVC_EXTENDED_PERMS 2	/* update extended permissions */
+
+#define AVC_EXT_IOCTL 1
+#define AVC_EXT_NLMSG 2
 int avc_has_perm_noaudit(u32 ssid, u32 tsid,
 			 u16 tclass, u32 requested,
 			 unsigned flags,
@@ -153,7 +156,8 @@ int avc_has_perm(u32 ssid, u32 tsid,
 		 struct common_audit_data *auditdata);
 
 int avc_has_extended_perms(u32 ssid, u32 tsid, u16 tclass, u32 requested,
-		u8 driver, u8 perm, struct common_audit_data *ad);
+		u8 driver, u8 base_perm, u8 xperm,
+			   struct common_audit_data *ad);
 
 u32 avc_policy_seqno(void);
 

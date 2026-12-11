@@ -145,9 +145,29 @@ static int nlmsg_perm(u16 nlmsg_type, u32 *perm, struct nlmsg_perm *tab, size_t 
 	return err;
 }
 
-int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
+int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm,
+			bool netlink_xperm)
 {
 	int err = 0;
+
+	if (netlink_xperm) {
+		switch (sclass) {
+		case SECCLASS_NETLINK_ROUTE_SOCKET:
+			*perm = NETLINK_ROUTE_SOCKET__NLMSG;
+			return 0;
+		case SECCLASS_NETLINK_TCPDIAG_SOCKET:
+			*perm = NETLINK_TCPDIAG_SOCKET__NLMSG;
+			return 0;
+		case SECCLASS_NETLINK_XFRM_SOCKET:
+			*perm = NETLINK_XFRM_SOCKET__NLMSG;
+			return 0;
+		case SECCLASS_NETLINK_AUDIT_SOCKET:
+			*perm = NETLINK_AUDIT_SOCKET__NLMSG;
+			return 0;
+		default:
+			return -ENOENT;
+		}
+	}
 
 	switch (sclass) {
 	case SECCLASS_NETLINK_ROUTE_SOCKET:
