@@ -1633,6 +1633,34 @@ static int bpf_btf_load(const union bpf_attr *attr)
 	return btf_new_fd(attr);
 }
 
+#define BPF_MAP_BATCH_LAST_FIELD batch.flags
+static int map_lookup_batch(const union bpf_attr *attr,
+			    union bpf_attr __user *uattr, bool delete)
+{
+	struct bpf_map *map;
+	struct fd f;
+	int err;
+
+	if (CHECK_ATTR(BPF_MAP_BATCH))
+		return -EINVAL;
+
+	f = fdget(attr->batch.map_fd);
+	map = __bpf_map_get(f);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+
+	if (!(f.file->f_mode & FMODE_CAN_READ) ||
+	    (delete && !(f.file->f_mode & FMODE_CAN_WRITE)))
+		err = -EPERM;
+	else if (!map->ops->map_lookup_batch)
+		err = -ENOTSUPP;
+	else
+		err = map->ops->map_lookup_batch(map, attr, uattr, delete);
+
+	fdput(f);
+	return err;
+}
+
 SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size)
 {
 	union bpf_attr attr;
@@ -1681,6 +1709,11 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 		break;
 	case BPF_MAP_GET_NEXT_KEY:
 		err = map_get_next_key(&attr);
+		break;
+	case BPF_MAP_LOOKUP_BATCH:
+	case BPF_MAP_LOOKUP_AND_DELETE_BATCH:
+		err = map_lookup_batch(&attr, uattr,
+				       cmd == BPF_MAP_LOOKUP_AND_DELETE_BATCH);
 		break;
 	case BPF_PROG_LOAD:
 		err = bpf_prog_load(&attr);

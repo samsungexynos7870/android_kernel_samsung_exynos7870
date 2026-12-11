@@ -14,6 +14,7 @@
 #include <linux/jhash.h>
 #include <linux/filter.h>
 #include <linux/rculist_nulls.h>
+#include <linux/uaccess.h>
 #include "percpu_freelist.h"
 #include "bpf_lru_list.h"
 #include "map_in_map.h"
@@ -1017,6 +1018,111 @@ static int htab_lru_map_delete_elem(struct bpf_map *map, void *key)
 	return ret;
 }
 
+/* Copy whole buckets so a cursor never has to point at a deleted key. */
+static int htab_map_lookup_batch(struct bpf_map *map,
+				const union bpf_attr *attr,
+				union bpf_attr __user *uattr, bool delete)
+{
+	struct bpf_htab *htab = container_of(map, struct bpf_htab, map);
+	void __user *in = (void __user *)(unsigned long)attr->batch.in_batch;
+	void __user *out = (void __user *)(unsigned long)attr->batch.out_batch;
+	char __user *ukeys = (char __user *)(unsigned long)attr->batch.keys;
+	char __user *uvalues = (char __user *)(unsigned long)attr->batch.values;
+	u32 key_size = map->key_size, value_size = map->value_size;
+	u32 max_count = attr->batch.count;
+	u32 batch = 0, total = 0, capacity = 0;
+	char *keys = NULL, *values = NULL;
+	int ret = 0;
+
+	/* This tree does not support BPF spin locks in map values. */
+	if (attr->batch.elem_flags || attr->batch.flags)
+		return -EINVAL;
+	if (!max_count)
+		return 0;
+	if ((u64)max_count * max(key_size, value_size) > ULONG_MAX)
+		return -E2BIG;
+	if (put_user(0, &uattr->batch.count))
+		return -EFAULT;
+	if (in && copy_from_user(&batch, in, sizeof(batch)))
+		return -EFAULT;
+	if (batch >= htab->n_buckets)
+		return -ENOENT;
+
+	while (batch < htab->n_buckets) {
+		struct bucket *b = &htab->buckets[batch];
+		struct hlist_nulls_node *next;
+		struct htab_elem *elem;
+		unsigned long flags;
+		u32 nr = 0, i = 0;
+
+		preempt_disable();
+		__this_cpu_inc(bpf_prog_active);
+		rcu_read_lock();
+		raw_spin_lock_irqsave(&b->lock, flags);
+
+		hlist_nulls_for_each_entry(elem, next, &b->head, hash_node)
+			nr++;
+
+		if (nr <= max_count - total && nr <= capacity) {
+			hlist_nulls_for_each_entry_safe(elem, next, &b->head, hash_node) {
+				memcpy(keys + (size_t)i * key_size, elem->key, key_size);
+				memcpy(values + (size_t)i * value_size,
+				       elem->key + round_up(key_size, 8), value_size);
+				if (delete) {
+					hlist_nulls_del_rcu(&elem->hash_node);
+					free_htab_elem(htab, elem);
+				}
+				i++;
+			}
+		}
+
+		raw_spin_unlock_irqrestore(&b->lock, flags);
+		rcu_read_unlock();
+		__this_cpu_dec(bpf_prog_active);
+		preempt_enable();
+
+		if (nr > max_count - total) {
+			if (!total)
+				ret = -ENOSPC;
+			break;
+		}
+		if (nr > capacity) {
+			/* The map's allocation already bounds all bucket data. */
+			bpf_map_area_free(keys);
+			bpf_map_area_free(values);
+			keys = bpf_map_area_alloc((size_t)nr * key_size);
+			values = bpf_map_area_alloc((size_t)nr * value_size);
+			if (!keys || !values) {
+				ret = -ENOMEM;
+				break;
+			}
+			capacity = nr;
+			continue;
+		}
+
+		if (nr && (copy_to_user(ukeys + (size_t)total * key_size, keys,
+				       (size_t)nr * key_size) ||
+			   copy_to_user(uvalues + (size_t)total * value_size, values,
+				       (size_t)nr * value_size))) {
+			ret = -EFAULT;
+			break;
+		}
+		total += nr;
+		batch++;
+		cond_resched();
+	}
+
+	if (batch == htab->n_buckets)
+		ret = -ENOENT;
+	if (ret != -EFAULT && (copy_to_user(out, &batch, sizeof(batch)) ||
+			       put_user(total, &uattr->batch.count)))
+		ret = -EFAULT;
+
+	bpf_map_area_free(values);
+	bpf_map_area_free(keys);
+	return ret;
+}
+
 static void delete_all_elements(struct bpf_htab *htab)
 {
 	int i;
@@ -1067,6 +1173,7 @@ static const struct bpf_map_ops htab_ops = {
 	.map_lookup_elem = htab_map_lookup_elem,
 	.map_update_elem = htab_map_update_elem,
 	.map_delete_elem = htab_map_delete_elem,
+	.map_lookup_batch = htab_map_lookup_batch,
 };
 
 static struct bpf_map_type_list htab_type __read_mostly = {
