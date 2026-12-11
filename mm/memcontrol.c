@@ -25,6 +25,7 @@
  * GNU General Public License for more details.
  */
 
+#include <linux/atomic.h>
 #include <linux/res_counter.h>
 #include <linux/memcontrol.h>
 #include <linux/cgroup.h>
@@ -370,6 +371,12 @@ struct mem_cgroup {
 	atomic_t	numainfo_events;
 	atomic_t	numainfo_updating;
 #endif
+
+	/* cgroup v2 memory events */
+	struct cgroup_file events_file;
+	struct cgroup_file events_local_file;
+	atomic_long_t memory_events[MEMCG_NR_EVENTS];
+	atomic_long_t memory_events_local[MEMCG_NR_EVENTS];
 
 	/* List of events which userspace want to receive */
 	struct list_head event_list;
@@ -896,6 +903,18 @@ static unsigned long mem_cgroup_read_events(struct mem_cgroup *memcg,
 #endif
 	put_online_cpus();
 	return val;
+}
+
+void memcg_memory_event(struct mem_cgroup *memcg,
+			enum memcg_memory_event event)
+{
+	atomic_long_inc(&memcg->memory_events_local[event]);
+	cgroup_file_notify(&memcg->events_local_file);
+
+	do {
+		atomic_long_inc(&memcg->memory_events[event]);
+		cgroup_file_notify(&memcg->events_file);
+	} while ((memcg = parent_mem_cgroup(memcg)));
 }
 
 static void mem_cgroup_charge_statistics(struct mem_cgroup *memcg,
@@ -1793,6 +1812,7 @@ static void mem_cgroup_out_of_memory(struct mem_cgroup *memcg, gfp_t gfp_mask,
 	points = chosen_points * 1000 / totalpages;
 	oom_kill_process(chosen, gfp_mask, order, points, totalpages, memcg,
 			 NULL, "Memory cgroup out of memory");
+	memcg_memory_event(memcg, MEMCG_OOM_KILL);
 }
 
 /**
@@ -2558,6 +2578,8 @@ retry:
 	if (!(gfp_mask & __GFP_WAIT))
 		goto nomem;
 
+	memcg_memory_event(mem_over_limit, MEMCG_MAX);
+
 	nr_reclaimed = try_to_free_mem_cgroup_pages(mem_over_limit, nr_pages,
 						    gfp_mask, may_swap);
 
@@ -2599,6 +2621,7 @@ retry:
 	if (fatal_signal_pending(current))
 		goto bypass;
 
+	memcg_memory_event(mem_over_limit, MEMCG_OOM);
 	mem_cgroup_oom(mem_over_limit, gfp_mask, get_order(nr_pages));
 nomem:
 	if (!(gfp_mask & __GFP_NOFAIL))
@@ -5146,7 +5169,7 @@ out_kfree:
 	return ret;
 }
 
-static struct cftype mem_cgroup_files[] = {
+static struct cftype mem_cgroup_legacy_files[] = {
 	{
 		.name = "usage_in_bytes",
 		.private = MEMFILE_PRIVATE(_MEM, RES_USAGE),
@@ -5285,6 +5308,189 @@ static struct cftype memsw_cgroup_files[] = {
 	{ },	/* terminate */
 };
 #endif
+
+static u64 memcg_sum_stat(struct mem_cgroup *memcg,
+			  enum mem_cgroup_stat_index idx)
+{
+	struct mem_cgroup *iter;
+	long long val = 0;
+
+	for_each_mem_cgroup_tree(iter, memcg)
+		val += mem_cgroup_read_stat(iter, idx);
+
+	if (val < 0)
+		val = 0;
+	return (u64)val * PAGE_SIZE;
+}
+
+static unsigned long memcg_sum_events(struct mem_cgroup *memcg,
+				      enum mem_cgroup_events_index idx)
+{
+	struct mem_cgroup *iter;
+	unsigned long val = 0;
+
+	for_each_mem_cgroup_tree(iter, memcg)
+		val += mem_cgroup_read_events(iter, idx);
+
+	return val;
+}
+
+static unsigned long memcg_sum_lru(struct mem_cgroup *memcg, int lru)
+{
+	struct mem_cgroup *iter;
+	unsigned long val = 0;
+
+	for_each_mem_cgroup_tree(iter, memcg)
+		val += mem_cgroup_nr_lru_pages(iter, BIT(lru));
+
+	return val * PAGE_SIZE;
+}
+
+static int memcg_memparse(const char *buf, unsigned long long *val)
+{
+	if (!strcmp(buf, "max") || !strcmp(buf, "infinity")) {
+		*val = ULLONG_MAX;
+		return 0;
+	}
+	return kstrtoull(buf, 0, val);
+}
+
+static u64 memory_current_read(struct cgroup_subsys_state *css,
+			       struct cftype *cft)
+{
+	return mem_cgroup_usage(mem_cgroup_from_css(css), false);
+}
+
+static int memory_max_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+	unsigned long long max;
+
+	max = res_counter_read_u64(&memcg->res, RES_LIMIT);
+	if (max == ULLONG_MAX)
+		seq_puts(m, "max\n");
+	else
+		seq_printf(m, "%llu\n", max);
+	return 0;
+}
+
+static ssize_t memory_max_write(struct kernfs_open_file *of,
+				char *buf, size_t nbytes, loff_t off)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(of_css(of));
+	unsigned long long max;
+	int err;
+
+	buf = strstrip(buf);
+	err = memcg_memparse(buf, &max);
+	if (err)
+		return err;
+
+	err = mem_cgroup_resize_limit(memcg, max);
+	if (err)
+		return err;
+
+	return nbytes;
+}
+
+static void __memory_events_show(struct seq_file *m, atomic_long_t *events)
+{
+	seq_printf(m, "low %lu\n", (unsigned long)atomic_long_read(&events[MEMCG_LOW]));
+	seq_printf(m, "high %lu\n", (unsigned long)atomic_long_read(&events[MEMCG_HIGH]));
+	seq_printf(m, "max %lu\n", (unsigned long)atomic_long_read(&events[MEMCG_MAX]));
+	seq_printf(m, "oom %lu\n", (unsigned long)atomic_long_read(&events[MEMCG_OOM]));
+	seq_printf(m, "oom_kill %lu\n",
+		   (unsigned long)atomic_long_read(&events[MEMCG_OOM_KILL]));
+}
+
+static int memory_events_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+
+	__memory_events_show(m, memcg->memory_events);
+	return 0;
+}
+
+static int memory_events_local_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+
+	__memory_events_show(m, memcg->memory_events_local);
+	return 0;
+}
+
+static int memory_stat_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+
+	seq_printf(m, "anon %llu\n", memcg_sum_stat(memcg, MEM_CGROUP_STAT_RSS));
+	seq_printf(m, "file %llu\n", memcg_sum_stat(memcg, MEM_CGROUP_STAT_CACHE));
+	seq_puts(m, "kernel 0\n");
+	seq_puts(m, "kernel_stack 0\n");
+	seq_puts(m, "pagetables 0\n");
+	seq_puts(m, "percpu 0\n");
+	seq_puts(m, "sock 0\n");
+	seq_puts(m, "vmalloc 0\n");
+	seq_puts(m, "shmem 0\n");
+	seq_printf(m, "file_mapped %llu\n",
+		   memcg_sum_stat(memcg, MEM_CGROUP_STAT_FILE_MAPPED));
+	seq_puts(m, "file_dirty 0\n");
+	seq_printf(m, "file_writeback %llu\n",
+		   memcg_sum_stat(memcg, MEM_CGROUP_STAT_WRITEBACK));
+	seq_printf(m, "swap %llu\n", memcg_sum_stat(memcg, MEM_CGROUP_STAT_SWAP));
+	seq_printf(m, "anon_thp %llu\n",
+		   memcg_sum_stat(memcg, MEM_CGROUP_STAT_RSS_HUGE));
+	seq_puts(m, "file_thp 0\n");
+	seq_puts(m, "shmem_thp 0\n");
+	seq_printf(m, "inactive_anon %lu\n",
+		   memcg_sum_lru(memcg, LRU_INACTIVE_ANON));
+	seq_printf(m, "active_anon %lu\n",
+		   memcg_sum_lru(memcg, LRU_ACTIVE_ANON));
+	seq_printf(m, "inactive_file %lu\n",
+		   memcg_sum_lru(memcg, LRU_INACTIVE_FILE));
+	seq_printf(m, "active_file %lu\n",
+		   memcg_sum_lru(memcg, LRU_ACTIVE_FILE));
+	seq_printf(m, "unevictable %lu\n",
+		   memcg_sum_lru(memcg, LRU_UNEVICTABLE));
+	seq_printf(m, "pgfault %lu\n",
+		   memcg_sum_events(memcg, MEM_CGROUP_EVENTS_PGFAULT));
+	seq_printf(m, "pgmajfault %lu\n",
+		   memcg_sum_events(memcg, MEM_CGROUP_EVENTS_PGMAJFAULT));
+	return 0;
+}
+
+static struct cftype memory_files[] = {
+	{
+		.name = "current",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = memory_current_read,
+	},
+	{
+		.name = "max",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.seq_show = memory_max_show,
+		.write = memory_max_write,
+	},
+	{
+		.name = "events",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.file_offset = offsetof(struct mem_cgroup, events_file),
+		.seq_show = memory_events_show,
+	},
+	{
+		.name = "events.local",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.file_offset = offsetof(struct mem_cgroup, events_local_file),
+		.seq_show = memory_events_local_show,
+	},
+	{
+		.name = "stat",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.seq_show = memory_stat_show,
+	},
+	{ }	/* terminate */
+};
+
 static int alloc_mem_cgroup_per_zone_info(struct mem_cgroup *memcg, int node)
 {
 	struct mem_cgroup_per_node *pn;
@@ -6243,7 +6449,8 @@ struct cgroup_subsys memory_cgrp_subsys = {
 	.cancel_attach = mem_cgroup_cancel_attach,
 	.attach = mem_cgroup_move_task,
 	.bind = mem_cgroup_bind,
-	.legacy_cftypes = mem_cgroup_files,
+	.dfl_cftypes = memory_files,
+	.legacy_cftypes = mem_cgroup_legacy_files,
 	.early_init = 0,
 };
 
