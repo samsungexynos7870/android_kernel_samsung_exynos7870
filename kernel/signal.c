@@ -15,6 +15,7 @@
 #include <linux/init.h>
 #include <linux/sched.h>
 #include <linux/fs.h>
+#include <linux/file.h>
 #include <linux/tty.h>
 #include <linux/binfmts.h>
 #include <linux/coredump.h>
@@ -2987,6 +2988,66 @@ SYSCALL_DEFINE2(kill, pid_t, pid, int, sig)
 
 	return kill_something_info(sig, &info, pid);
 }
+
+#ifdef CONFIG_ANON_INODES
+SYSCALL_DEFINE4(pidfd_send_signal, int, pidfd, int, sig,
+				siginfo_t __user *, info, unsigned int, flags)
+{
+	struct pid_namespace *ns;
+	struct pid *pid;
+	struct fd f;
+	siginfo_t kinfo;
+	int ret;
+
+	if (flags)
+		return -EINVAL;
+	f = fdget(pidfd);
+	if (!f.file)
+		return -EBADF;
+	if (f.file->f_op != &pidfd_fops) {
+		ret = -EBADF;
+		goto out;
+	}
+	pid = f.file->private_data;
+	for (ns = ns_of_pid(pid); ns && ns != task_active_pid_ns(current);
+		 ns = ns->parent)
+		;
+	if (!ns) {
+		ret = -EINVAL;
+		goto out;
+	}
+	if (info) {
+#ifdef CONFIG_COMPAT
+		if (is_compat_task())
+			ret = copy_siginfo_from_user32(&kinfo,
+							  (struct compat_siginfo __user *)info);
+		else
+#endif
+			ret = copy_from_user(&kinfo, info, sizeof(kinfo)) ? -EFAULT : 0;
+		if (ret)
+			goto out;
+		if (kinfo.si_signo != sig) {
+			ret = -EINVAL;
+			goto out;
+		}
+		if (task_pid(current) != pid &&
+			(kinfo.si_code >= 0 || kinfo.si_code == SI_TKILL)) {
+			ret = -EPERM;
+			goto out;
+		}
+	} else {
+		memset(&kinfo, 0, sizeof(kinfo));
+		kinfo.si_signo = sig;
+		kinfo.si_code = SI_USER;
+		kinfo.si_pid = task_tgid_vnr(current);
+		kinfo.si_uid = from_kuid_munged(current_user_ns(), current_uid());
+	}
+	ret = kill_pid_info(sig, &kinfo, pid);
+out:
+	fdput(f);
+	return ret;
+}
+#endif
 
 static int
 do_send_specific(pid_t tgid, pid_t pid, int sig, struct siginfo *info)
