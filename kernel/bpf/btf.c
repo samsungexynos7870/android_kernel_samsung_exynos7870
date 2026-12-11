@@ -3448,11 +3448,11 @@ void btf_type_seq_show(const struct btf *btf, u32 type_id, void *obj,
 }
 
 #ifdef CONFIG_PROC_FS
-static int bpf_btf_show_fdinfo(struct seq_file *m, struct file *filp)
+static void bpf_btf_show_fdinfo(struct seq_file *m, struct file *filp)
 {
 	const struct btf *btf = filp->private_data;
 
-	return seq_printf(m, "btf_id:\t%u\n", btf->id);
+	seq_printf(m, "btf_id:\t%u\n", btf->id);
 }
 #endif
 
