@@ -75,6 +75,7 @@ enum {
 	POLICYDB_CAPABILITY_OPENPERM,
 	POLICYDB_CAPABILITY_REDHAT1,
 	POLICYDB_CAPABILITY_ALWAYSNETWORK,
+	POLICYDB_CAPABILITY_NNP_NOSUID_TRANSITION = 5,
 	POLICYDB_CAPABILITY_NETLINK_XPERM = 9,
 	__POLICYDB_CAPABILITY_MAX
 };
@@ -83,6 +84,7 @@ enum {
 extern int selinux_policycap_netpeer;
 extern int selinux_policycap_openperm;
 extern int selinux_policycap_alwaysnetwork;
+extern bool selinux_policycap_nnp_nosuid_transition;
 extern bool selinux_policycap_netlink_xperm;
 
 /*

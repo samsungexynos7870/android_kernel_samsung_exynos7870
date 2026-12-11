@@ -160,5 +160,6 @@ struct security_class_mapping secclass_map[] = {
 	{ "can_socket",
 	  { COMMON_SOCK_PERMS, NULL } },
 	{ "anon_inode", { COMMON_FILE_PERMS, NULL } },
+	{ "process2", { "nnp_transition", "nosuid_transition", NULL } },
 	{ NULL }
   };

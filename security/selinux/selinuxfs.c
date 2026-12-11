@@ -51,6 +51,7 @@ static char *policycap_names[] = {
 	"open_perms",
 	"redhat1",
 	"always_check_network",
+	[POLICYDB_CAPABILITY_NNP_NOSUID_TRANSITION] = "nnp_nosuid_transition",
 	[POLICYDB_CAPABILITY_NETLINK_XPERM] = "netlink_xperm",
 };
 

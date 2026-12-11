@@ -73,6 +73,7 @@
 int selinux_policycap_netpeer;
 int selinux_policycap_openperm;
 int selinux_policycap_alwaysnetwork;
+bool selinux_policycap_nnp_nosuid_transition;
 bool selinux_policycap_netlink_xperm;
 
 static DEFINE_RWLOCK(policy_rwlock);
@@ -2048,6 +2049,9 @@ static void security_load_policycaps(void)
 						  POLICYDB_CAPABILITY_OPENPERM);
 	selinux_policycap_alwaysnetwork = ebitmap_get_bit(&policydb.policycaps,
 						  POLICYDB_CAPABILITY_ALWAYSNETWORK);
+	WRITE_ONCE(selinux_policycap_nnp_nosuid_transition,
+		   ebitmap_get_bit(&policydb.policycaps,
+				   POLICYDB_CAPABILITY_NNP_NOSUID_TRANSITION));
 	WRITE_ONCE(selinux_policycap_netlink_xperm,
 		   ebitmap_get_bit(&policydb.policycaps,
 				   POLICYDB_CAPABILITY_NETLINK_XPERM));
