@@ -1,4 +1,5 @@
 #include <linux/cpufreq.h>
+#include <linux/cpufreq_times.h>
 #include <linux/export.h>
 #include <linux/sched.h>
 #include <linux/tsacct_kern.h>
@@ -153,6 +154,7 @@ void account_user_time(struct task_struct *p, cputime_t cputime,
 
 	/* Account power usage for user time */
 	acct_update_power(p, cputime);
+	cpufreq_acct_update_time(p, cputime);
 }
 
 /*
@@ -171,6 +173,7 @@ static void account_guest_time(struct task_struct *p, cputime_t cputime,
 	p->utimescaled += cputime_scaled;
 	account_group_user_time(p, cputime);
 	p->gtime += cputime;
+	cpufreq_acct_update_time(p, cputime);
 
 	/* Add guest time to cpustat. */
 	if (task_nice(p) > 0) {
@@ -206,6 +209,7 @@ void __account_system_time(struct task_struct *p, cputime_t cputime,
 
 	/* Account power usage for system time */
 	acct_update_power(p, cputime);
+	cpufreq_acct_update_time(p, cputime);
 }
 
 /*
