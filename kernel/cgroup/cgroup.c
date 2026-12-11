@@ -64,6 +64,8 @@
 #include <linux/psi.h>
 #include <net/sock.h>
 
+#include "cgroup-internal.h"
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/cgroup.h>
 
@@ -88,14 +90,11 @@
  * These locks are exported if CONFIG_PROVE_RCU so that accessors in
  * cgroup.h can use them for lockdep annotations.
  */
-#ifdef CONFIG_PROVE_RCU
 DEFINE_MUTEX(cgroup_mutex);
 DEFINE_SPINLOCK(css_set_lock);
+#ifdef CONFIG_PROVE_RCU
 EXPORT_SYMBOL_GPL(cgroup_mutex);
 EXPORT_SYMBOL_GPL(css_set_lock);
-#else
-static DEFINE_MUTEX(cgroup_mutex);
-static DEFINE_SPINLOCK(css_set_lock);
 #endif
 
 /*
@@ -396,12 +395,6 @@ struct cgroup_subsys_state *cgroup_get_e_css(struct cgroup *cgrp,
 out_unlock:
 	rcu_read_unlock();
 	return css;
-}
-
-/* convenient tests for these bits */
-static inline bool cgroup_is_dead(const struct cgroup *cgrp)
-{
-	return !(cgrp->self.flags & CSS_ONLINE);
 }
 
 struct cgroup_subsys_state *of_css(struct kernfs_open_file *of)
@@ -2491,6 +2484,12 @@ static int cgroup_taskset_migrate(struct cgroup_taskset *tset,
 			to_cset->nr_tasks++;
 			css_set_move_task(task, from_cset, to_cset, true);
 			from_cset->nr_tasks--;
+			/*
+			 * If the source or destination cgroup is frozen,
+			 * the task might require to change its state.
+			 */
+			cgroup_freezer_migrate_task(task, from_cset->dfl_cgrp,
+						   to_cset->dfl_cgrp);
 			put_css_set_locked(from_cset);
 		}
 	}
@@ -3436,11 +3435,52 @@ out_unlock:
 	return ret ?: nbytes;
 }
 
+void cgroup_notify_frozen(struct cgroup *cgrp)
+{
+	lockdep_assert_held(&css_set_lock);
+	cgroup_file_notify(&cgrp->events_file);
+}
+
 static int cgroup_events_show(struct seq_file *seq, void *v)
 {
-	seq_printf(seq, "populated %d\n",
-		   cgroup_is_populated(seq_css(seq)->cgroup));
+	struct cgroup *cgrp = seq_css(seq)->cgroup;
+
+	seq_printf(seq, "populated %d\n", cgroup_is_populated(cgrp));
+	seq_printf(seq, "frozen %d\n", test_bit(CGRP_FROZEN, &cgrp->flags));
 	return 0;
+}
+
+static int cgroup_freeze_show(struct seq_file *seq, void *v)
+{
+	struct cgroup *cgrp = seq_css(seq)->cgroup;
+
+	seq_printf(seq, "%d\n", cgrp->freezer.freeze);
+	return 0;
+}
+
+static ssize_t cgroup_freeze_write(struct kernfs_open_file *of,
+				   char *buf, size_t nbytes, loff_t off)
+{
+	struct cgroup *cgrp;
+	ssize_t ret;
+	int freeze;
+
+	ret = kstrtoint(strstrip(buf), 0, &freeze);
+	if (ret)
+		return ret;
+
+	if (freeze < 0 || freeze > 1)
+		return -ERANGE;
+
+	cgrp = cgroup_kn_lock_live(of->kn, false);
+	if (!cgrp)
+		return -ENOENT;
+
+	cgroup_freeze(cgrp, freeze);
+
+	cgroup_kn_unlock(of->kn);
+
+	return nbytes;
 }
 
 #ifdef CONFIG_PSI
@@ -3987,7 +4027,7 @@ void cgroup_file_notify(struct cgroup_file *cfile)
  *
  * Return the number of tasks in the cgroup.
  */
-static int __cgroup_task_count(const struct cgroup *cgrp)
+int __cgroup_task_count(const struct cgroup *cgrp)
 {
 	struct cgrp_cset_link *link;
 	int count = 0;
@@ -5001,6 +5041,12 @@ static struct cftype cgroup_dfl_base_files[] = {
 		.file_offset = offsetof(struct cgroup, events_file),
 		.seq_show = cgroup_events_show,
 	},
+	{
+		.name = "cgroup.freeze",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.seq_show = cgroup_freeze_show,
+		.write = cgroup_freeze_write,
+	},
 #ifdef CONFIG_PSI
 	{
 		.name = "io.pressure",
@@ -5399,6 +5445,19 @@ static struct cgroup *cgroup_create(struct cgroup *parent)
 	atomic_inc(&root->nr_cgrps);
 	cgroup_get(parent);
 
+	spin_lock_irq(&css_set_lock);
+	cgrp->freezer.e_freeze = parent->freezer.e_freeze;
+	if (cgrp->freezer.e_freeze) {
+		set_bit(CGRP_FREEZE, &cgrp->flags);
+		set_bit(CGRP_FROZEN, &cgrp->flags);
+	}
+	for (tcgrp = parent; tcgrp; tcgrp = cgroup_parent(tcgrp)) {
+		tcgrp->nr_descendants++;
+		if (cgrp->freezer.e_freeze)
+			tcgrp->freezer.nr_frozen_descendants++;
+	}
+	spin_unlock_irq(&css_set_lock);
+
 	/*
 	 * @cgrp is now fully operational.  If something fails after this
 	 * point, it'll be released via the normal destruction path.
@@ -5592,6 +5651,7 @@ static int cgroup_destroy_locked(struct cgroup *cgrp)
 	__releases(&cgroup_mutex) __acquires(&cgroup_mutex)
 {
 	struct cgroup_subsys_state *css;
+	struct cgroup *ancestor;
 	struct cgrp_cset_link *link;
 	int ssid;
 
@@ -5621,6 +5681,13 @@ static int cgroup_destroy_locked(struct cgroup *cgrp)
 	cgrp->self.flags &= ~CSS_ONLINE;
 
 	spin_lock_irq(&css_set_lock);
+	for (ancestor = cgroup_parent(cgrp); ancestor;
+	     ancestor = cgroup_parent(ancestor)) {
+		ancestor->nr_descendants--;
+		if (test_bit(CGRP_FROZEN, &cgrp->flags))
+			ancestor->freezer.nr_frozen_descendants--;
+	}
+	cgroup_update_frozen(cgroup_parent(cgrp));
 	list_for_each_entry(link, &cgrp->cset_links, cset_link)
 		link->cset->dead = true;
 	spin_unlock_irq(&css_set_lock);
@@ -6001,6 +6068,7 @@ void cgroup_fork(struct task_struct *child)
 {
 	RCU_INIT_POINTER(child->cgroups, &init_css_set);
 	INIT_LIST_HEAD(&child->cg_list);
+	child->frozen = false;
 }
 
 /**
@@ -6098,6 +6166,11 @@ void cgroup_post_fork(struct task_struct *child)
 			cset->nr_tasks++;
 			css_set_move_task(child, NULL, cset, false);
 		}
+		if (unlikely(cgroup_task_freeze(child))) {
+			spin_lock(&child->sighand->siglock);
+			child->jobctl |= JOBCTL_TRAP_FREEZE;
+			spin_unlock(&child->sighand->siglock);
+		}
 		spin_unlock_irq(&css_set_lock);
 	}
 
@@ -6146,6 +6219,10 @@ void cgroup_exit(struct task_struct *tsk)
 		spin_lock_irq(&css_set_lock);
 		css_set_move_task(tsk, cset, NULL, false);
 		cset->nr_tasks--;
+		if (unlikely(cgroup_task_frozen(tsk)))
+			cgroup_freezer_frozen_exit(tsk);
+		else if (unlikely(cgroup_task_freeze(tsk)))
+			cgroup_update_frozen(task_dfl_cgroup(tsk));
 		spin_unlock_irq(&css_set_lock);
 	} else {
 		get_css_set(cset);
