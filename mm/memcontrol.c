@@ -306,6 +306,10 @@ struct mem_cgroup {
 	 */
 	struct res_counter kmem;
 	/*
+	 * memory.high threshold, in bytes.
+	 */
+	unsigned long high;
+	/*
 	 * Should the accounting and control be hierarchical, per subtree?
 	 */
 	bool use_hierarchy;
@@ -2632,6 +2636,20 @@ bypass:
 done_restock:
 	if (batch > nr_pages)
 		refill_stock(memcg, batch - nr_pages);
+	/*
+	 * If the hierarchy is above the normal consumption range, make
+	 * the charging task trim their excess contribution.
+	 */
+	do {
+		unsigned long usage;
+
+		usage = res_counter_read_u64(&memcg->res, RES_USAGE);
+		if (usage > READ_ONCE(memcg->high)) {
+			memcg_memory_event(memcg, MEMCG_HIGH);
+			try_to_free_mem_cgroup_pages(memcg, nr_pages,
+						     gfp_mask, true);
+		}
+	} while ((memcg = parent_mem_cgroup(memcg)));
 done:
 	return ret;
 }
@@ -5361,6 +5379,44 @@ static u64 memory_current_read(struct cgroup_subsys_state *css,
 	return mem_cgroup_usage(mem_cgroup_from_css(css), false);
 }
 
+static int memory_high_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+	unsigned long high = READ_ONCE(memcg->high);
+
+	if (high == ULLONG_MAX)
+		seq_puts(m, "max\n");
+	else
+		seq_printf(m, "%llu\n", (u64)high);
+
+	return 0;
+}
+
+static ssize_t memory_high_write(struct kernfs_open_file *of,
+				 char *buf, size_t nbytes, loff_t off)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(of_css(of));
+	unsigned long long high, usage;
+	int err;
+
+	buf = strstrip(buf);
+	err = memcg_memparse(buf, &high);
+	if (err)
+		return err;
+
+	memcg->high = high;
+
+	usage = res_counter_read_u64(&memcg->res, RES_USAGE);
+	if (usage > high) {
+		unsigned long nr_pages;
+
+		nr_pages = DIV_ROUND_UP(usage - high, PAGE_SIZE);
+		try_to_free_mem_cgroup_pages(memcg, nr_pages, GFP_KERNEL, true);
+	}
+
+	return nbytes;
+}
+
 static int memory_max_show(struct seq_file *m, void *v)
 {
 	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
@@ -5464,6 +5520,12 @@ static struct cftype memory_files[] = {
 		.name = "current",
 		.flags = CFTYPE_NOT_ON_ROOT,
 		.read_u64 = memory_current_read,
+	},
+	{
+		.name = "high",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.seq_show = memory_high_show,
+		.write = memory_high_write,
 	},
 	{
 		.name = "max",
@@ -5643,6 +5705,7 @@ mem_cgroup_css_alloc(struct cgroup_subsys_state *parent_css)
 		res_counter_init(&memcg->kmem, NULL);
 	}
 
+	memcg->high = ULLONG_MAX;
 	memcg->last_scanned_node = MAX_NUMNODES;
 	INIT_LIST_HEAD(&memcg->oom_notify);
 	memcg->move_charge_at_immigrate = 0;
@@ -5831,6 +5894,7 @@ static void mem_cgroup_css_reset(struct cgroup_subsys_state *css)
 	mem_cgroup_resize_memsw_limit(memcg, ULLONG_MAX);
 	memcg_update_kmem_limit(memcg, ULLONG_MAX);
 	res_counter_set_soft_limit(&memcg->res, ULLONG_MAX);
+	memcg->high = ULLONG_MAX;
 }
 
 #ifdef CONFIG_MMU
