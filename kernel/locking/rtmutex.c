@@ -1008,12 +1008,18 @@ static void wakeup_next_waiter(struct rt_mutex *lock)
 static void remove_waiter(struct rt_mutex *lock,
 			  struct rt_mutex_waiter *waiter)
 {
-	bool is_top_waiter = (waiter == rt_mutex_top_waiter(lock));
+	bool is_top_waiter;
+	struct task_struct *waiter_task;
 	struct task_struct *owner = rt_mutex_owner(lock);
-	struct task_struct *waiter_task = waiter->task;
 	struct rt_mutex *next_lock;
 	unsigned long flags;
 
+	/* Proxy-lock rollback may run for another task or before enqueue. */
+	if (RB_EMPTY_NODE(&waiter->tree_entry))
+		return;
+
+	waiter_task = waiter->task;
+	is_top_waiter = waiter == rt_mutex_top_waiter(lock);
 	raw_spin_lock_irqsave(&waiter_task->pi_lock, flags);
 	rt_mutex_dequeue(lock, waiter);
 	waiter_task->pi_blocked_on = NULL;
