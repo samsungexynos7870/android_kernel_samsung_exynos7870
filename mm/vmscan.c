@@ -2344,10 +2344,12 @@ static bool shrink_zone(struct zone *zone, struct scan_control *sc)
 			struct lruvec *lruvec;
 			int swappiness;
 
-			lruvec = mem_cgroup_zone_lruvec(zone, memcg);
-			swappiness = mem_cgroup_swappiness(memcg);
+			if (!mem_cgroup_below_min(root, memcg)) {
+				lruvec = mem_cgroup_zone_lruvec(zone, memcg);
+				swappiness = mem_cgroup_swappiness(memcg);
 
-			shrink_lruvec(lruvec, swappiness, sc);
+				shrink_lruvec(lruvec, swappiness, sc);
+			}
 
 			/*
 			 * Direct reclaim and kswapd have to scan all memory

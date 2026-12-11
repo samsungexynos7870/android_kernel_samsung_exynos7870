@@ -310,6 +310,10 @@ struct mem_cgroup {
 	 */
 	unsigned long high;
 	/*
+	 * memory.min protection, in bytes.
+	 */
+	unsigned long min;
+	/*
 	 * Should the accounting and control be hierarchical, per subtree?
 	 */
 	bool use_hierarchy;
@@ -919,6 +923,31 @@ void memcg_memory_event(struct mem_cgroup *memcg,
 		atomic_long_inc(&memcg->memory_events[event]);
 		cgroup_file_notify(&memcg->events_file);
 	} while ((memcg = parent_mem_cgroup(memcg)));
+}
+
+bool mem_cgroup_below_min(struct mem_cgroup *root,
+			 struct mem_cgroup *memcg)
+{
+	unsigned long long usage, effective_min;
+
+	if (mem_cgroup_disabled())
+		return false;
+
+	if (!root)
+		root = root_mem_cgroup;
+	if (memcg == root)
+		return false;
+
+	usage = res_counter_read_u64(&memcg->res, RES_USAGE);
+	if (!usage)
+		return false;
+
+	effective_min = memcg->min;
+	while ((memcg = parent_mem_cgroup(memcg)) && memcg != root)
+		effective_min = min_t(unsigned long long, effective_min,
+				      memcg->min);
+
+	return usage <= effective_min;
 }
 
 static void mem_cgroup_charge_statistics(struct mem_cgroup *memcg,
@@ -5379,6 +5408,36 @@ static u64 memory_current_read(struct cgroup_subsys_state *css,
 	return mem_cgroup_usage(mem_cgroup_from_css(css), false);
 }
 
+static int memory_min_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+	unsigned long min = READ_ONCE(memcg->min);
+
+	if (min == ULLONG_MAX)
+		seq_puts(m, "max\n");
+	else
+		seq_printf(m, "%llu\n", (u64)min);
+
+	return 0;
+}
+
+static ssize_t memory_min_write(struct kernfs_open_file *of,
+				 char *buf, size_t nbytes, loff_t off)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(of_css(of));
+	unsigned long long min;
+	int err;
+
+	buf = strstrip(buf);
+	err = memcg_memparse(buf, &min);
+	if (err)
+		return err;
+
+	memcg->min = min;
+
+	return nbytes;
+}
+
 static int memory_high_show(struct seq_file *m, void *v)
 {
 	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
@@ -5520,6 +5579,12 @@ static struct cftype memory_files[] = {
 		.name = "current",
 		.flags = CFTYPE_NOT_ON_ROOT,
 		.read_u64 = memory_current_read,
+	},
+	{
+		.name = "min",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.seq_show = memory_min_show,
+		.write = memory_min_write,
 	},
 	{
 		.name = "high",
@@ -5895,6 +5960,7 @@ static void mem_cgroup_css_reset(struct cgroup_subsys_state *css)
 	memcg_update_kmem_limit(memcg, ULLONG_MAX);
 	res_counter_set_soft_limit(&memcg->res, ULLONG_MAX);
 	memcg->high = ULLONG_MAX;
+	memcg->min = 0;
 }
 
 #ifdef CONFIG_MMU
