@@ -139,6 +139,11 @@ extern unsigned int kobjsize(const void *objp);
 #define VM_HUGETLB	0x00400000	/* Huge TLB Page VM */
 #define VM_NONLINEAR	0x00800000	/* Is non-linear (remap_file_pages) */
 #define VM_ARCH_1	0x01000000	/* Architecture-specific flag */
+/* This backport has only been checked for the Exynos arm64 build. */
+#ifndef CONFIG_ARM64
+#error "VM_WIPEONFORK backport needs an architecture flag audit"
+#endif
+#define VM_WIPEONFORK	0x02000000	/* Zero the child mapping on fork */
 #define VM_DONTDUMP	0x04000000	/* Do not include in the core dump */
 
 #ifdef CONFIG_MEM_SOFT_DIRTY
