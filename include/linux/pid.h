@@ -67,6 +67,9 @@ struct pid
 };
 
 extern struct pid init_struct_pid;
+#ifdef CONFIG_ANON_INODES
+extern const struct file_operations pidfd_fops;
+#endif
 
 struct pid_link
 {

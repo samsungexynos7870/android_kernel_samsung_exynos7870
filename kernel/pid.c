@@ -27,6 +27,7 @@
  */
 
 #include <linux/mm.h>
+#include <linux/fs.h>
 #include <linux/export.h>
 #include <linux/slab.h>
 #include <linux/init.h>
@@ -38,12 +39,27 @@
 #include <linux/syscalls.h>
 #include <linux/proc_ns.h>
 #include <linux/proc_fs.h>
+#include <linux/anon_inodes.h>
 
 #define pid_hashfn(nr, ns)	\
 	hash_long((unsigned long)nr + (unsigned long)ns, pidhash_shift)
 static struct hlist_head *pid_hash;
 static unsigned int pidhash_shift = 4;
 struct pid init_struct_pid = INIT_STRUCT_PID;
+
+#ifdef CONFIG_ANON_INODES
+/* Android's pidfd_open/poll ABI, adapted from android-4.14. */
+static int pidfd_release(struct inode *inode, struct file *file)
+{
+	put_pid(file->private_data);
+	return 0;
+}
+
+const struct file_operations pidfd_fops = {
+	.release = pidfd_release,
+};
+
+#endif
 
 int pid_max = PID_MAX_DEFAULT;
 
