@@ -811,6 +811,10 @@ int kbase_mem_flags_change(struct kbase_context *kctx, u64 gpu_addr, unsigned in
 	prev_needed = (KBASE_REG_DONT_NEED & reg->flags) == KBASE_REG_DONT_NEED;
 	new_needed = (BASE_MEM_DONT_NEED & flags) == BASE_MEM_DONT_NEED;
 	if (prev_needed != new_needed) {
+		/* The JIT allocator owns the eviction state of its regions. */
+		if (reg->flags & KBASE_REG_JIT)
+			goto out_unlock;
+
 		/* Aliased allocations can't be shrunk as the code doesn't
 		 * support looking up:
 		 * - all physical pages assigned to different GPU VAs
