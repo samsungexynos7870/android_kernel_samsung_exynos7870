@@ -23,6 +23,7 @@ struct bpf_map;
 struct bpf_insn_access_aux;
 struct vm_area_struct;
 struct poll_table_struct;
+struct btf;
 
 /* map is generic key/value storage optionally accesible by eBPF programs */
 struct bpf_map_ops {
@@ -56,6 +57,9 @@ struct bpf_map {
 	u32 value_size;
 	u32 max_entries;
 	u32 map_flags;
+	struct btf *btf;
+	u32 btf_key_type_id;
+	u32 btf_value_type_id;
 	u32 pages;
 	u32 id;
 	bool unpriv_array;
