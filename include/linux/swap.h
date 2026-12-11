@@ -371,12 +371,19 @@ static inline int mem_cgroup_swappiness(struct mem_cgroup *mem)
 #ifdef CONFIG_MEMCG_SWAP
 extern void mem_cgroup_swapout(struct page *page, swp_entry_t entry);
 extern void mem_cgroup_uncharge_swap(swp_entry_t entry);
+extern bool mem_cgroup_swap_max_reached(struct page *page,
+					unsigned long nr_pages);
 #else
 static inline void mem_cgroup_swapout(struct page *page, swp_entry_t entry)
 {
 }
 static inline void mem_cgroup_uncharge_swap(swp_entry_t entry)
 {
+}
+static inline bool mem_cgroup_swap_max_reached(struct page *page,
+					       unsigned long nr_pages)
+{
+	return false;
 }
 #endif
 #ifdef CONFIG_SWAP

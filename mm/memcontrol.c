@@ -310,6 +310,10 @@ struct mem_cgroup {
 	 */
 	unsigned long high;
 	/*
+	 * memory.swap.max limit, in bytes.
+	 */
+	unsigned long long swap_max;
+	/*
 	 * memory.min protection, in bytes.
 	 */
 	unsigned long min;
@@ -5476,6 +5480,68 @@ static ssize_t memory_high_write(struct kernfs_open_file *of,
 	return nbytes;
 }
 
+#ifdef CONFIG_MEMCG_SWAP
+static u64 swap_current_read(struct cgroup_subsys_state *css,
+			     struct cftype *cft)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(css);
+	unsigned long long res, memsw;
+
+	if (!do_swap_account)
+		return 0;
+
+	res = res_counter_read_u64(&memcg->res, RES_USAGE);
+	memsw = res_counter_read_u64(&memcg->memsw, RES_USAGE);
+
+	return memsw > res ? memsw - res : 0;
+}
+
+static int swap_max_show(struct seq_file *m, void *v)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
+	unsigned long long max = READ_ONCE(memcg->swap_max);
+
+	if (max == ULLONG_MAX)
+		seq_puts(m, "max\n");
+	else
+		seq_printf(m, "%llu\n", max);
+
+	return 0;
+}
+
+static ssize_t swap_max_write(struct kernfs_open_file *of,
+			      char *buf, size_t nbytes, loff_t off)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(of_css(of));
+	unsigned long long max;
+	int err;
+
+	buf = strstrip(buf);
+	err = memcg_memparse(buf, &max);
+	if (err)
+		return err;
+
+	memcg->swap_max = max;
+
+	return nbytes;
+}
+
+static struct cftype swap_files[] = {
+	{
+		.name = "swap.current",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = swap_current_read,
+	},
+	{
+		.name = "swap.max",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.seq_show = swap_max_show,
+		.write = swap_max_write,
+	},
+	{ }	/* terminate */
+};
+#endif
+
 static int memory_max_show(struct seq_file *m, void *v)
 {
 	struct mem_cgroup *memcg = mem_cgroup_from_css(seq_css(m));
@@ -5771,6 +5837,7 @@ mem_cgroup_css_alloc(struct cgroup_subsys_state *parent_css)
 	}
 
 	memcg->high = ULLONG_MAX;
+	memcg->swap_max = ULLONG_MAX;
 	memcg->last_scanned_node = MAX_NUMNODES;
 	INIT_LIST_HEAD(&memcg->oom_notify);
 	memcg->move_charge_at_immigrate = 0;
@@ -5959,6 +6026,7 @@ static void mem_cgroup_css_reset(struct cgroup_subsys_state *css)
 	mem_cgroup_resize_memsw_limit(memcg, ULLONG_MAX);
 	memcg_update_kmem_limit(memcg, ULLONG_MAX);
 	res_counter_set_soft_limit(&memcg->res, ULLONG_MAX);
+	memcg->swap_max = ULLONG_MAX;
 	memcg->high = ULLONG_MAX;
 	memcg->min = 0;
 }
@@ -6606,6 +6674,8 @@ static void __init enable_swap_cgroup(void)
 	if (!mem_cgroup_disabled() && really_do_swap_account) {
 		do_swap_account = 1;
 		memsw_file_init();
+		WARN_ON(cgroup_add_dfl_cftypes(&memory_cgrp_subsys,
+					       swap_files));
 	}
 }
 
@@ -6616,6 +6686,36 @@ static void __init enable_swap_cgroup(void)
 #endif
 
 #ifdef CONFIG_MEMCG_SWAP
+bool mem_cgroup_swap_max_reached(struct page *page, unsigned long nr_pages)
+{
+	struct page_cgroup *pc;
+	struct mem_cgroup *memcg;
+	unsigned long long usage, res, memsw, max;
+	unsigned long bytes = nr_pages * PAGE_SIZE;
+
+	if (!do_swap_account || !cgroup_subsys_on_dfl(memory_cgrp_subsys))
+		return false;
+
+	pc = lookup_page_cgroup(page);
+	if (!PageCgroupUsed(pc))
+		return false;
+
+	memcg = pc->mem_cgroup;
+	while (memcg && !mem_cgroup_is_root(memcg)) {
+		max = READ_ONCE(memcg->swap_max);
+		if (max != ULLONG_MAX) {
+			res = res_counter_read_u64(&memcg->res, RES_USAGE);
+			memsw = res_counter_read_u64(&memcg->memsw, RES_USAGE);
+			usage = memsw > res ? memsw - res : 0;
+			if (usage + bytes > max)
+				return true;
+		}
+		memcg = parent_mem_cgroup(memcg);
+	}
+
+	return false;
+}
+
 /**
  * mem_cgroup_swapout - transfer a memsw charge to swap
  * @page: page whose memsw charge to transfer
