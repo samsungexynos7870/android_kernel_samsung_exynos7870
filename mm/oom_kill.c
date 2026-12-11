@@ -505,6 +505,15 @@ void oom_kill_process(struct task_struct *p, gfp_t gfp_mask, int order,
 
 	/* mm cannot safely be dereferenced after task_unlock(victim) */
 	mm = victim->mm;
+	if (trace_mark_victim_enabled()) {
+		unsigned long pgtables;
+
+		pgtables = atomic_long_read(&mm->nr_ptes) *
+			   PTRS_PER_PTE * sizeof(pte_t);
+		pgtables += atomic_long_read(&mm->upper_pgtables_bytes);
+		trace_mark_victim(victim, from_kuid(&init_user_ns, task_uid(victim)),
+				  pgtables);
+	}
 	pr_err("Killed process %d (%s) total-vm:%lukB, anon-rss:%lukB, file-rss:%lukB, shmem-rss:%lukB\n",
 		task_pid_nr(victim), victim->comm, K(victim->mm->total_vm),
 		K(get_mm_counter(victim->mm, MM_ANONPAGES)),

@@ -420,6 +420,10 @@ static inline void free_pmd_range(struct mmu_gather *tlb, pud_t *pud,
 	pmd = pmd_offset(pud, start);
 	pud_clear(pud);
 	pmd_free_tlb(tlb, pmd, start);
+#ifndef __PAGETABLE_PMD_FOLDED
+	atomic_long_sub(PTRS_PER_PMD * sizeof(pmd_t),
+			&tlb->mm->upper_pgtables_bytes);
+#endif
 }
 
 static inline void free_pud_range(struct mmu_gather *tlb, pgd_t *pgd,
@@ -453,6 +457,10 @@ static inline void free_pud_range(struct mmu_gather *tlb, pgd_t *pgd,
 	pud = pud_offset(pgd, start);
 	pgd_clear(pgd);
 	pud_free_tlb(tlb, pud, start);
+#ifndef __PAGETABLE_PUD_FOLDED
+	atomic_long_sub(PTRS_PER_PUD * sizeof(pud_t),
+			&tlb->mm->upper_pgtables_bytes);
+#endif
 }
 
 /*
@@ -3378,8 +3386,11 @@ int __pud_alloc(struct mm_struct *mm, pgd_t *pgd, unsigned long address)
 	spin_lock(&mm->page_table_lock);
 	if (pgd_present(*pgd))		/* Another has populated it */
 		pud_free(mm, new);
-	else
+	else {
+		atomic_long_add(PTRS_PER_PUD * sizeof(pud_t),
+				&mm->upper_pgtables_bytes);
 		pgd_populate(mm, pgd, new);
+	}
 	spin_unlock(&mm->page_table_lock);
 	return 0;
 }
@@ -3400,16 +3411,20 @@ int __pmd_alloc(struct mm_struct *mm, pud_t *pud, unsigned long address)
 
 	spin_lock(&mm->page_table_lock);
 #ifndef __ARCH_HAS_4LEVEL_HACK
-	if (pud_present(*pud))		/* Another has populated it */
+	if (pud_present(*pud)) {	/* Another has populated it */
+#else
+	if (pgd_present(*pud)) {
+#endif
 		pmd_free(mm, new);
-	else
+	} else {
+		atomic_long_add(PTRS_PER_PMD * sizeof(pmd_t),
+				&mm->upper_pgtables_bytes);
+#ifndef __ARCH_HAS_4LEVEL_HACK
 		pud_populate(mm, pud, new);
 #else
-	if (pgd_present(*pud))		/* Another has populated it */
-		pmd_free(mm, new);
-	else
 		pgd_populate(mm, pud, new);
-#endif /* __ARCH_HAS_4LEVEL_HACK */
+#endif
+	}
 	spin_unlock(&mm->page_table_lock);
 	return 0;
 }
