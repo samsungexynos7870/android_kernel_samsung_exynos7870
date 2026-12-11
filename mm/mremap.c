@@ -247,7 +247,8 @@ unsigned long move_page_tables(struct vm_area_struct *vma,
 
 static unsigned long move_vma(struct vm_area_struct *vma,
 		unsigned long old_addr, unsigned long old_len,
-		unsigned long new_len, unsigned long new_addr, bool *locked)
+		unsigned long new_len, unsigned long new_addr, bool *locked,
+		unsigned long flags)
 {
 	struct mm_struct *mm = vma->vm_mm;
 	struct vm_area_struct *new_vma;
@@ -285,6 +286,10 @@ static unsigned long move_vma(struct vm_area_struct *vma,
 	if (!new_vma)
 		return -ENOMEM;
 
+	/* The source stays in the file's reverse mapping after the move. */
+	if ((flags & MREMAP_DONTUNMAP) && vma->vm_file)
+		need_rmap_locks = true;
+
 	moved_len = move_page_tables(vma, old_addr, new_vma, new_addr, old_len,
 				     need_rmap_locks);
 	if (moved_len < old_len) {
@@ -299,6 +304,10 @@ static unsigned long move_vma(struct vm_area_struct *vma,
 		old_len = new_len;
 		old_addr = new_addr;
 		new_addr = -ENOMEM;
+	} else if (flags & MREMAP_DONTUNMAP) {
+		/* The additional mapping was charged by vma_to_resize(). */
+		vm_stat_account(mm, vm_flags, vma->vm_file, new_len >> PAGE_SHIFT);
+		return new_addr;
 	}
 
 	/* Conceal VM_ACCOUNT so old reservation is not undone */
@@ -345,10 +354,12 @@ static unsigned long move_vma(struct vm_area_struct *vma,
 }
 
 static struct vm_area_struct *vma_to_resize(unsigned long addr,
-	unsigned long old_len, unsigned long new_len, unsigned long *p)
+	unsigned long old_len, unsigned long new_len, unsigned long flags,
+	unsigned long *p)
 {
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma = find_vma(mm, addr);
+	unsigned long delta = new_len - old_len;
 
 	if (!vma || vma->vm_start > addr)
 		goto Efault;
@@ -359,6 +370,20 @@ static struct vm_area_struct *vma_to_resize(unsigned long addr,
 	/* We can't remap across vm area boundaries */
 	if (old_len > vma->vm_end - addr)
 		goto Efault;
+
+	if (flags & MREMAP_DONTUNMAP) {
+		/* MAP_SHARED | MAP_ANONYMOUS is backed by shmem. */
+		if (vma->vm_flags & (VM_SPECIAL | VM_LOCKED))
+			goto Einval;
+		if (vma->vm_file) {
+			if (!(vma->vm_flags & VM_SHARED) ||
+			    !shmem_mapping(vma->vm_file->f_mapping))
+				goto Einval;
+		} else if (vma->vm_ops || (vma->vm_flags & VM_SHARED)) {
+			goto Einval;
+		}
+		delta = new_len;
+	}
 
 	/* Need to be careful about a growing mapping */
 	if (new_len > old_len) {
@@ -381,11 +406,11 @@ static struct vm_area_struct *vma_to_resize(unsigned long addr,
 			goto Eagain;
 	}
 
-	if (!may_expand_vm(mm, (new_len - old_len) >> PAGE_SHIFT))
+	if (!may_expand_vm(mm, delta >> PAGE_SHIFT))
 		goto Enomem;
 
 	if (vma->vm_flags & VM_ACCOUNT) {
-		unsigned long charged = (new_len - old_len) >> PAGE_SHIFT;
+		unsigned long charged = delta >> PAGE_SHIFT;
 		if (security_vm_enough_memory_mm(mm, charged))
 			goto Efault;
 		*p = charged;
@@ -404,47 +429,57 @@ Eagain:
 }
 
 static unsigned long mremap_to(unsigned long addr, unsigned long old_len,
-		unsigned long new_addr, unsigned long new_len, bool *locked)
+		unsigned long new_addr, unsigned long new_len, bool *locked,
+		unsigned long flags)
 {
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
 	unsigned long ret = -EINVAL;
 	unsigned long charged = 0;
-	unsigned long map_flags;
+	unsigned long map_flags = flags & MREMAP_FIXED ? MAP_FIXED : 0;
 
-	if (new_addr & ~PAGE_MASK)
-		goto out;
-
-	if (new_len > TASK_SIZE || new_addr > TASK_SIZE - new_len)
-		goto out;
-
-	/* Check if the location we're moving into overlaps the
-	 * old location at all, and fail if it does.
-	 */
-	if ((new_addr <= addr) && (new_addr+new_len) > addr)
-		goto out;
-
-	if ((addr <= new_addr) && (addr+old_len) > new_addr)
-		goto out;
-
-	ret = do_munmap(mm, new_addr, new_len);
-	if (ret)
-		goto out;
-
-	if (old_len >= new_len) {
-		ret = do_munmap(mm, addr+new_len, old_len - new_len);
-		if (ret && old_len != new_len)
+	if (flags & MREMAP_FIXED) {
+		if (new_addr & ~PAGE_MASK)
 			goto out;
-		old_len = new_len;
+
+		if (new_len > TASK_SIZE || new_addr > TASK_SIZE - new_len)
+			goto out;
+
+		if ((new_addr <= addr && new_addr + new_len > addr) ||
+		    (addr <= new_addr && addr + old_len > new_addr))
+			goto out;
+	} else {
+		new_addr = 0;
 	}
 
-	vma = vma_to_resize(addr, old_len, new_len, &charged);
-	if (IS_ERR(vma)) {
-		ret = PTR_ERR(vma);
-		goto out;
+	if (flags & MREMAP_DONTUNMAP) {
+		vma = vma_to_resize(addr, old_len, new_len, flags, &charged);
+		if (IS_ERR(vma))
+			return PTR_ERR(vma);
 	}
 
-	map_flags = MAP_FIXED;
+	if (flags & MREMAP_FIXED) {
+		ret = do_munmap(mm, new_addr, new_len);
+		if (ret)
+			goto out1;
+	}
+
+	if (!(flags & MREMAP_DONTUNMAP)) {
+		if (old_len > new_len) {
+			ret = do_munmap(mm, addr + new_len, old_len - new_len);
+			if (ret)
+				goto out;
+			old_len = new_len;
+		}
+
+		vma = vma_to_resize(addr, old_len, new_len, flags, &charged);
+		if (IS_ERR(vma))
+			return PTR_ERR(vma);
+	}
+
+	if (flags & MREMAP_DONTUNMAP)
+		vma = find_vma(mm, addr);
+
 	if (vma->vm_flags & VM_MAYSHARE)
 		map_flags |= MAP_SHARED;
 
@@ -454,7 +489,7 @@ static unsigned long mremap_to(unsigned long addr, unsigned long old_len,
 	if (ret & ~PAGE_MASK)
 		goto out1;
 
-	ret = move_vma(vma, addr, old_len, new_len, new_addr, locked);
+	ret = move_vma(vma, addr, old_len, new_len, ret, locked, flags);
 	if (!(ret & ~PAGE_MASK))
 		goto out;
 out1:
@@ -494,10 +529,14 @@ SYSCALL_DEFINE5(mremap, unsigned long, addr, unsigned long, old_len,
 	unsigned long charged = 0;
 	bool locked = false;
 
-	if (flags & ~(MREMAP_FIXED | MREMAP_MAYMOVE))
+	if (flags & ~(MREMAP_FIXED | MREMAP_MAYMOVE | MREMAP_DONTUNMAP))
 		return ret;
 
-	if (flags & MREMAP_FIXED && !(flags & MREMAP_MAYMOVE))
+	if ((flags & (MREMAP_FIXED | MREMAP_DONTUNMAP)) &&
+	    !(flags & MREMAP_MAYMOVE))
+		return ret;
+
+	if ((flags & MREMAP_DONTUNMAP) && old_len != new_len)
 		return ret;
 
 	if (addr & ~PAGE_MASK)
@@ -516,9 +555,9 @@ SYSCALL_DEFINE5(mremap, unsigned long, addr, unsigned long, old_len,
 
 	down_write(&current->mm->mmap_sem);
 
-	if (flags & MREMAP_FIXED) {
+	if (flags & (MREMAP_FIXED | MREMAP_DONTUNMAP)) {
 		ret = mremap_to(addr, old_len, new_addr, new_len,
-				&locked);
+				&locked, flags);
 		goto out;
 	}
 
@@ -538,7 +577,7 @@ SYSCALL_DEFINE5(mremap, unsigned long, addr, unsigned long, old_len,
 	/*
 	 * Ok, we need to grow..
 	 */
-	vma = vma_to_resize(addr, old_len, new_len, &charged);
+	vma = vma_to_resize(addr, old_len, new_len, flags, &charged);
 	if (IS_ERR(vma)) {
 		ret = PTR_ERR(vma);
 		goto out;
@@ -587,7 +626,7 @@ SYSCALL_DEFINE5(mremap, unsigned long, addr, unsigned long, old_len,
 			goto out;
 		}
 
-		ret = move_vma(vma, addr, old_len, new_len, new_addr, &locked);
+		ret = move_vma(vma, addr, old_len, new_len, new_addr, &locked, flags);
 	}
 out:
 	if (ret & ~PAGE_MASK)
