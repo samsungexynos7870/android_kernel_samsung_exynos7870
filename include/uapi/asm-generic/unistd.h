@@ -711,6 +711,9 @@ __SYSCALL(__NR_bpf, sys_bpf)
 #define __NR_statx 291
 __SYSCALL(__NR_statx, sys_statx)
 
+#define __NR_close_range 436
+__SYSCALL(__NR_close_range, sys_close_range)
+
 #define __NR_epoll_pwait2 441
 __SC_COMP(__NR_epoll_pwait2, sys_epoll_pwait2, compat_sys_epoll_pwait2)
 

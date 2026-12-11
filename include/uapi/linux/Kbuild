@@ -81,6 +81,7 @@ header-y += cciss_ioctl.h
 header-y += cdrom.h
 header-y += cgroupstats.h
 header-y += chio.h
+header-y += close_range.h
 header-y += cm4000_cs.h
 header-y += cn_proc.h
 header-y += coda.h

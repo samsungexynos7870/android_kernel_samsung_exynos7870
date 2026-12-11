@@ -18,10 +18,12 @@
 #include <linux/file.h>
 #include <linux/fdtable.h>
 #include <linux/bitops.h>
+#include <linux/bitmap.h>
 #include <linux/interrupt.h>
 #include <linux/spinlock.h>
 #include <linux/rcupdate.h>
 #include <linux/workqueue.h>
+#include <uapi/linux/close_range.h>
 
 int sysctl_nr_open __read_mostly = 1024*1024;
 int sysctl_nr_open_min = BITS_PER_LONG;
@@ -608,6 +610,81 @@ int __close_fd(struct files_struct *files, unsigned fd)
 out_unlock:
 	spin_unlock(&files->file_lock);
 	return -EBADF;
+}
+
+/* Mark the range atomically with respect to fdtable updates. */
+static void close_range_cloexec(struct files_struct *files,
+				unsigned int first, unsigned int last)
+{
+	struct fdtable *fdt;
+
+	spin_lock(&files->file_lock);
+	fdt = files_fdtable(files);
+	last = min(last, fdt->max_fds - 1);
+	if (first <= last)
+		bitmap_set(fdt->close_on_exec, first, last - first + 1);
+	spin_unlock(&files->file_lock);
+}
+
+static void close_range_fds(struct files_struct *files,
+			    unsigned int first, unsigned int last)
+{
+	struct fdtable *fdt;
+	struct file *file;
+	unsigned int fd = first;
+
+	spin_lock(&files->file_lock);
+	fdt = files_fdtable(files);
+	last = min(last, fdt->max_fds - 1);
+	while (fd <= last) {
+		fd = find_next_bit(fdt->open_fds, last + 1, fd);
+		if (fd > last)
+			break;
+
+		file = fdt->fd[fd];
+		if (file) {
+			rcu_assign_pointer(fdt->fd[fd], NULL);
+			__clear_close_on_exec(fd, fdt);
+			__put_unused_fd(files, fd);
+			spin_unlock(&files->file_lock);
+			/* Like upstream close_range(), ignore individual close errors. */
+			filp_close(file, files);
+			cond_resched();
+			spin_lock(&files->file_lock);
+			fdt = files_fdtable(files);
+		}
+		fd++;
+	}
+	spin_unlock(&files->file_lock);
+}
+
+SYSCALL_DEFINE3(close_range, unsigned int, first, unsigned int, last,
+		unsigned int, flags)
+{
+	struct files_struct *displaced = NULL;
+	struct files_struct *files;
+	int ret;
+
+	if (first > last ||
+	    (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC)))
+		return -EINVAL;
+
+	/* Reuse the 3.18 exec path's full fdtable duplication. */
+	if (flags & CLOSE_RANGE_UNSHARE) {
+		ret = unshare_files(&displaced);
+		if (ret)
+			return ret;
+	}
+
+	files = current->files;
+	if (flags & CLOSE_RANGE_CLOEXEC)
+		close_range_cloexec(files, first, last);
+	else
+		close_range_fds(files, first, last);
+
+	if (displaced)
+		put_files_struct(displaced);
+	return 0;
 }
 
 void do_close_on_exec(struct files_struct *files)
