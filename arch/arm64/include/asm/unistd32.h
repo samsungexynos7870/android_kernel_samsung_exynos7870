@@ -797,7 +797,8 @@ __SYSCALL(__NR_memfd_create, sys_memfd_create)
 __SYSCALL(__NR_bpf, sys_bpf)
 #define __NR_execveat 387
 __SYSCALL(__NR_execveat, sys_ni_syscall)
-__SYSCALL(388, sys_ni_syscall)
+#define __NR_userfaultfd 388
+__SYSCALL(__NR_userfaultfd, sys_userfaultfd)
 __SYSCALL(389, sys_ni_syscall)
 __SYSCALL(390, sys_ni_syscall)
 __SYSCALL(391, sys_ni_syscall)

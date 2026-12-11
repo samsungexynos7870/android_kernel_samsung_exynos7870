@@ -42,6 +42,7 @@
 #include <linux/notifier.h>
 #include <linux/memory.h>
 #include <linux/printk.h>
+#include <linux/userfaultfd_k.h>
 
 #include <asm/uaccess.h>
 #include <asm/cacheflush.h>
@@ -960,7 +961,7 @@ again:			remove_next = 1 + (end > next->vm_end);
  */
 static inline int is_mergeable_vma(struct vm_area_struct *vma,
 			struct file *file, unsigned long vm_flags,
-			const char __user *anon_name)
+			const char __user *anon_name, struct vm_userfaultfd_ctx uffd_ctx)
 {
 	/*
 	 * VM_SOFTDIRTY should not prevent from VMA merging, if we
@@ -975,6 +976,8 @@ static inline int is_mergeable_vma(struct vm_area_struct *vma,
 	if (vma->vm_file != file)
 		return 0;
 	if (vma->vm_ops && vma->vm_ops->close)
+		return 0;
+	if (!is_mergeable_vm_userfaultfd_ctx(vma, uffd_ctx))
 		return 0;
 	if (vma_get_anon_name(vma) != anon_name)
 		return 0;
@@ -1009,9 +1012,9 @@ static inline int is_mergeable_anon_vma(struct anon_vma *anon_vma1,
 static int
 can_vma_merge_before(struct vm_area_struct *vma, unsigned long vm_flags,
 	struct anon_vma *anon_vma, struct file *file, pgoff_t vm_pgoff,
-	const char __user *anon_name)
+	const char __user *anon_name, struct vm_userfaultfd_ctx uffd_ctx)
 {
-	if (is_mergeable_vma(vma, file, vm_flags, anon_name) &&
+	if (is_mergeable_vma(vma, file, vm_flags, anon_name, uffd_ctx) &&
 	    is_mergeable_anon_vma(anon_vma, vma->anon_vma, vma)) {
 		if (vma->vm_pgoff == vm_pgoff)
 			return 1;
@@ -1029,9 +1032,9 @@ can_vma_merge_before(struct vm_area_struct *vma, unsigned long vm_flags,
 static int
 can_vma_merge_after(struct vm_area_struct *vma, unsigned long vm_flags,
 	struct anon_vma *anon_vma, struct file *file, pgoff_t vm_pgoff,
-	const char __user *anon_name)
+	const char __user *anon_name, struct vm_userfaultfd_ctx uffd_ctx)
 {
-	if (is_mergeable_vma(vma, file, vm_flags, anon_name) &&
+	if (is_mergeable_vma(vma, file, vm_flags, anon_name, uffd_ctx) &&
 	    is_mergeable_anon_vma(anon_vma, vma->anon_vma, vma)) {
 		pgoff_t vm_pglen;
 		vm_pglen = vma_pages(vma);
@@ -1075,7 +1078,7 @@ struct vm_area_struct *vma_merge(struct mm_struct *mm,
 			unsigned long end, unsigned long vm_flags,
 		    struct anon_vma *anon_vma, struct file *file,
 			pgoff_t pgoff, struct mempolicy *policy,
-			const char __user *anon_name)
+			const char __user *anon_name, struct vm_userfaultfd_ctx uffd_ctx)
 {
 	pgoff_t pglen = (end - addr) >> PAGE_SHIFT;
 	struct vm_area_struct *area, *next;
@@ -1102,14 +1105,14 @@ struct vm_area_struct *vma_merge(struct mm_struct *mm,
 	if (prev && prev->vm_end == addr &&
   			mpol_equal(vma_policy(prev), policy) &&
 			can_vma_merge_after(prev, vm_flags, anon_vma,
-						file, pgoff, anon_name)) {
+						file, pgoff, anon_name, uffd_ctx)) {
 		/*
 		 * OK, it can.  Can we now merge in the successor as well?
 		 */
 		if (next && end == next->vm_start &&
 				mpol_equal(policy, vma_policy(next)) &&
 				can_vma_merge_before(next, vm_flags, anon_vma,
-						file, pgoff+pglen, anon_name) &&
+						file, pgoff+pglen, anon_name, uffd_ctx) &&
 				is_mergeable_anon_vma(prev->anon_vma,
 						      next->anon_vma, NULL)) {
 							/* cases 1, 6 */
@@ -1130,7 +1133,7 @@ struct vm_area_struct *vma_merge(struct mm_struct *mm,
 	if (next && end == next->vm_start &&
  			mpol_equal(policy, vma_policy(next)) &&
 			can_vma_merge_before(next, vm_flags, anon_vma,
-					file, pgoff+pglen, anon_name)) {
+					file, pgoff+pglen, anon_name, uffd_ctx)) {
 		if (prev && addr < prev->vm_end)	/* case 4 */
 			err = vma_adjust(prev, prev->vm_start,
 				addr, prev->vm_pgoff, NULL);
@@ -1667,7 +1670,7 @@ munmap_back:
 	 * Can we just expand an old mapping?
 	 */
 	vma = vma_merge(mm, prev, addr, addr + len, vm_flags, NULL, file, pgoff,
-			NULL, NULL);
+			NULL, NULL, NULL_VM_UFFD_CTX);
 	if (vma)
 		goto out;
 
@@ -2794,7 +2797,7 @@ static unsigned long do_brk(unsigned long addr, unsigned long len)
 
 	/* Can we just expand an old private anonymous mapping? */
 	vma = vma_merge(mm, prev, addr, addr + len, flags,
-					NULL, NULL, pgoff, NULL, NULL);
+					NULL, NULL, pgoff, NULL, NULL, NULL_VM_UFFD_CTX);
 	if (vma)
 		goto out;
 
@@ -2940,6 +2943,7 @@ struct vm_area_struct *copy_vma(struct vm_area_struct **vmap,
 	struct vm_area_struct *new_vma, *prev;
 	struct rb_node **rb_link, *rb_parent;
 	bool faulted_in_anon_vma = true;
+	unsigned long new_flags = vma->vm_flags & ~(VM_UFFD_MISSING | VM_UFFD_WP);
 
 	/*
 	 * If anonymous vma has not yet been faulted, update new pgoff
@@ -2952,9 +2956,9 @@ struct vm_area_struct *copy_vma(struct vm_area_struct **vmap,
 
 	if (find_vma_links(mm, addr, addr + len, &prev, &rb_link, &rb_parent))
 		return NULL;	/* should never get here */
-	new_vma = vma_merge(mm, prev, addr, addr + len, vma->vm_flags,
+	new_vma = vma_merge(mm, prev, addr, addr + len, new_flags,
 			vma->anon_vma, vma->vm_file, pgoff, vma_policy(vma),
-			vma_get_anon_name(vma));
+			vma_get_anon_name(vma), NULL_VM_UFFD_CTX);
 	if (new_vma) {
 		/*
 		 * Source vma may have been merged into new_vma
@@ -2981,6 +2985,8 @@ struct vm_area_struct *copy_vma(struct vm_area_struct **vmap,
 		new_vma = kmem_cache_alloc(vm_area_cachep, GFP_KERNEL);
 		if (new_vma) {
 			*new_vma = *vma;
+			new_vma->vm_flags = new_flags;
+			new_vma->vm_userfaultfd_ctx = NULL_VM_UFFD_CTX;
 			new_vma->vm_start = addr;
 			new_vma->vm_end = addr + len;
 			new_vma->vm_pgoff = pgoff;

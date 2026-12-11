@@ -240,3 +240,5 @@ cond_syscall(sys_seccomp);
 
 /* access BPF programs and maps */
 cond_syscall(sys_bpf);
+
+cond_syscall(sys_userfaultfd);
