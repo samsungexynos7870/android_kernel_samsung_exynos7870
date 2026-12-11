@@ -371,6 +371,12 @@ int security_dentry_init_security(struct dentry *dentry, int mode,
 }
 EXPORT_SYMBOL(security_dentry_init_security);
 
+int security_inode_init_security_anon(struct inode *inode,
+				      const struct qstr *name)
+{
+	return call_int_hook(inode_init_security_anon, 0, inode, name);
+}
+
 int security_inode_init_security(struct inode *inode, struct inode *dir,
 				 const struct qstr *qstr,
 				 const initxattrs initxattrs, void *fs_data)
@@ -1663,6 +1669,8 @@ struct security_hook_heads security_hook_heads = {
 		LIST_HEAD_INIT(security_hook_heads.inode_alloc_security),
 	.inode_free_security =
 		LIST_HEAD_INIT(security_hook_heads.inode_free_security),
+	.inode_init_security_anon =
+		LIST_HEAD_INIT(security_hook_heads.inode_init_security_anon),
 	.inode_init_security =
 		LIST_HEAD_INIT(security_hook_heads.inode_init_security),
 	.inode_create =	LIST_HEAD_INIT(security_hook_heads.inode_create),

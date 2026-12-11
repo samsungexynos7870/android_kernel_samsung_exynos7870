@@ -2805,6 +2805,30 @@ static int selinux_dentry_init_security(struct dentry *dentry, int mode,
 	return security_sid_to_context(newsid, (char **)ctx, ctxlen);
 }
 
+static int selinux_inode_init_security_anon(struct inode *inode,
+					    const struct qstr *name)
+{
+	struct inode_security_struct *isec = inode->i_security;
+	struct common_audit_data ad;
+	u32 sid = current_sid();
+	int ret;
+
+	if (!ss_initialized)
+		return -EACCES;
+
+	isec->sclass = SECCLASS_ANON_INODE;
+	ret = security_transition_sid(sid, sid, isec->sclass, name, &isec->sid);
+	if (ret)
+		return ret;
+
+	ad.type = LSM_AUDIT_DATA_INODE;
+	ad.u.inode = inode;
+	ret = avc_has_perm(sid, isec->sid, isec->sclass, FILE__CREATE, &ad);
+	if (!ret)
+		isec->initialized = 1;
+	return ret;
+}
+
 static int selinux_inode_init_security(struct inode *inode, struct inode *dir,
 				       const struct qstr *qstr,
 				       const char **name,
@@ -6224,6 +6248,7 @@ static struct security_hook_list selinux_hooks[] = {
 
 	LSM_HOOK_INIT(inode_alloc_security, selinux_inode_alloc_security),
 	LSM_HOOK_INIT(inode_free_security, selinux_inode_free_security),
+	LSM_HOOK_INIT(inode_init_security_anon, selinux_inode_init_security_anon),
 	LSM_HOOK_INIT(inode_init_security, selinux_inode_init_security),
 	LSM_HOOK_INIT(inode_create, selinux_inode_create),
 	LSM_HOOK_INIT(inode_link, selinux_inode_link),

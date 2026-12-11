@@ -1484,6 +1484,7 @@ int security_dentry_init_security(struct dentry *dentry, int mode,
 
 int security_inode_alloc(struct inode *inode);
 void security_inode_free(struct inode *inode);
+int security_inode_init_security_anon(struct inode *inode, const struct qstr *name);
 int security_inode_init_security(struct inode *inode, struct inode *dir,
 				 const struct qstr *qstr,
 				 initxattrs initxattrs, void *fs_data);
@@ -1821,6 +1822,12 @@ static inline int security_dentry_init_security(struct dentry *dentry,
 	return -EOPNOTSUPP;
 }
 
+
+static inline int security_inode_init_security_anon(struct inode *inode,
+						    const struct qstr *name)
+{
+	return 0;
+}
 
 static inline int security_inode_init_security(struct inode *inode,
 						struct inode *dir,

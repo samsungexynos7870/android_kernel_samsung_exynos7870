@@ -1410,6 +1410,8 @@ union security_list_options {
 
 	int (*inode_alloc_security)(struct inode *inode);
 	void (*inode_free_security)(struct inode *inode);
+	int (*inode_init_security_anon)(struct inode *inode,
+					const struct qstr *name);
 	int (*inode_init_security)(struct inode *inode, struct inode *dir,
 					const struct qstr *qstr,
 					const char **name, void **value,
@@ -1706,6 +1708,7 @@ struct security_hook_heads {
 #endif
 	struct list_head inode_alloc_security;
 	struct list_head inode_free_security;
+	struct list_head inode_init_security_anon;
 	struct list_head inode_init_security;
 	struct list_head inode_create;
 	struct list_head inode_link;

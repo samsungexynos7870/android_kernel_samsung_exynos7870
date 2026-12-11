@@ -159,5 +159,6 @@ struct security_class_mapping secclass_map[] = {
 	{ "bpf", { "map_create", "map_read", "map_write", "prog_load", "prog_run" } },
 	{ "can_socket",
 	  { COMMON_SOCK_PERMS, NULL } },
+	{ "anon_inode", { COMMON_FILE_PERMS, NULL } },
 	{ NULL }
   };
