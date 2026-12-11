@@ -210,8 +210,7 @@ static void cgroup_do_freeze(struct cgroup *cgrp, bool freeze)
 	 * and cgroups which descendants are already in the desired state.
 	 */
 	spin_lock_irqsave(&css_set_lock, flags);
-	if (cgrp->nr_descendants == cgrp->freezer.nr_frozen_descendants)
-		cgroup_update_frozen(cgrp);
+	cgroup_update_frozen(cgrp);
 	spin_unlock_irqrestore(&css_set_lock, flags);
 }
 
