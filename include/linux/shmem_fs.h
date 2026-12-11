@@ -75,6 +75,11 @@ extern long shmem_fcntl(struct file *file, unsigned int cmd, unsigned long arg);
 
 #else
 
+static inline int shmem_get_seals(struct file *file)
+{
+	return -EINVAL;
+}
+
 static inline long shmem_fcntl(struct file *f, unsigned int c, unsigned long a)
 {
 	return -EINVAL;

@@ -15,6 +15,7 @@
 #include <linux/vmacache.h>
 #include <linux/shm.h>
 #include <linux/mman.h>
+#include <linux/shmem_fs.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
 #include <linux/syscalls.h>
@@ -1611,6 +1612,20 @@ unsigned long mmap_region(struct file *file, unsigned long addr,
 	int error;
 	struct rb_node **rb_link, *rb_parent;
 	unsigned long charged = 0;
+
+	/* A VMA merge can bypass the file's mmap callback. */
+	if (file && (vm_flags & VM_SHARED)) {
+		int seals = shmem_get_seals(file);
+
+		if (seals >= 0 && (seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))) {
+			if (vm_flags & VM_WRITE)
+				return -EPERM;
+			/* As with a read-only fd, keep VM_MAYSHARE without
+			 * counting the VMA as writable on this kernel.
+			 */
+			vm_flags &= ~(VM_MAYWRITE | VM_SHARED);
+		}
+	}
 
 	/* Check against address space limit. */
 	if (!may_expand_vm(mm, len >> PAGE_SHIFT)) {
