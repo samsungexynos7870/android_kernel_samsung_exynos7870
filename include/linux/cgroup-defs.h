@@ -67,6 +67,7 @@ enum {
 enum {
 	CGRP_ROOT_NOPREFIX	= (1 << 1), /* mounted subsystems have no named prefix */
 	CGRP_ROOT_XATTR		= (1 << 2), /* supports extended attributes */
+	CGRP_ROOT_CPUSET_V2_MODE = (1 << 3), /* v2 cpuset behavior on v1 */
 };
 
 /* cftype->flags */
