@@ -4097,13 +4097,6 @@ skip_full_check:
 	if (ret == 0)
 		ret = fixup_bpf_calls(env);
 
-	if (log_level && log_len >= log_size - 1) {
-		BUG_ON(log_len >= log_size);
-		/* verifier log exceeded user supplied buffer */
-		ret = -ENOSPC;
-		/* fall through to return what was recorded */
-	}
-
 	/* copy verifier log back to user space including trailing zero */
 	if (log_level && copy_to_user(log_ubuf, log_buf, log_len + 1) != 0) {
 		ret = -EFAULT;
