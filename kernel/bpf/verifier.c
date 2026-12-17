@@ -2034,6 +2034,21 @@ static void adjust_reg_min_max_vals(struct bpf_verifier_env *env,
 		if (dst_reg->max_value != BPF_REGISTER_MAX_RANGE)
 			dst_reg->max_value >>= min_val;
 		break;
+	case BPF_ARSH:
+		/* 64-bit arithmetic right shift by a known constant count.
+		 * This verifier only tracks non-negative min/max ranges, where
+		 * an arithmetic shift matches a logical shift.
+		 */
+		if (BPF_CLASS(insn->code) != BPF_ALU64 ||
+		    min_val < 0 || min_val >= 64 || (u64)min_val != max_val ||
+		    dst_reg->min_value < 0 ||
+		    dst_reg->max_value == BPF_REGISTER_MAX_RANGE) {
+			reset_reg_range_values(regs, insn->dst_reg);
+			break;
+		}
+		dst_reg->min_value = (u64)(dst_reg->min_value) >> min_val;
+		dst_reg->max_value >>= min_val;
+		break;
 	default:
 		reset_reg_range_values(regs, insn->dst_reg);
 		break;
