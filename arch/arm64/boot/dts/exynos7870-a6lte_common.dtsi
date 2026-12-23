@@ -338,6 +338,13 @@
 			compatible = "android,firmware";
 			fstab {
 				compatible = "android,fstab";
+				misc {
+					compatible = "android,misc";
+					dev = "/dev/block/platform/13540000.dwmmc0/by-name/MISC";
+					type = "emmc";
+					mnt_flags = "ro";
+					fsmgr_flags = "wait";
+				};
 				system {
 					compatible = "android,system";
 					dev = "/dev/block/platform/13540000.dwmmc0/by-name/SYSTEM";
