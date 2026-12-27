@@ -168,6 +168,7 @@ static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(factory_voltage_regulation),
 	SEC_BATTERY_ATTR(factory_mode_disable),
 	SEC_BATTERY_ATTR(batt_present),
+	SEC_BATTERY_ATTR(charging_enabled),
 };
 
 static enum power_supply_property sec_battery_props[] = {
@@ -1400,7 +1401,9 @@ static bool sec_bat_battery_cable_check(struct sec_battery_info *battery)
 	if (battery->health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE) {
 		battery->health = POWER_SUPPLY_HEALTH_GOOD;
 
-		if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING) {
+		if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING &&
+		    !(battery->current_event &
+		      SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE)) {
 			sec_bat_set_charging_status(battery,
 					POWER_SUPPLY_STATUS_CHARGING);
 #if defined(CONFIG_BATTERY_SWELLING)
@@ -1461,8 +1464,10 @@ static bool sec_bat_ovp_uvlo_result(
 		case POWER_SUPPLY_HEALTH_GOOD:
 			dev_info(battery->dev, "%s: Safe voltage\n", __func__);
 			dev_info(battery->dev, "%s: is_recharging : %d\n", __func__, battery->is_recharging);
-			sec_bat_set_charging_status(battery,
-					POWER_SUPPLY_STATUS_CHARGING);
+			if (!(battery->current_event &
+			      SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE))
+				sec_bat_set_charging_status(battery,
+						POWER_SUPPLY_STATUS_CHARGING);
 			battery->charging_mode = SEC_BATTERY_CHARGING_1ST;
 #if defined(CONFIG_BATTERY_SWELLING)
 			if (!battery->swelling_mode)
@@ -2332,7 +2337,9 @@ static bool sec_bat_temperature_check(
 		/* if recovered from not charging */
 		if ((battery->health == POWER_SUPPLY_HEALTH_GOOD) &&
 			(battery->status ==
-			 POWER_SUPPLY_STATUS_NOT_CHARGING)) {
+			 POWER_SUPPLY_STATUS_NOT_CHARGING) &&
+			!(battery->current_event &
+			  SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE)) {
 			dev_info(battery->dev,
 					"%s: Safe Temperature\n", __func__);
 			if (battery->capacity >= 100)
@@ -4318,7 +4325,11 @@ static void sec_bat_cable_work(struct work_struct *work)
 				battery->health = POWER_SUPPLY_HEALTH_GOOD;
 			}
 			
-			if (battery->status == POWER_SUPPLY_STATUS_FULL)
+			if (battery->current_event &
+			    SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE)
+				sec_bat_set_charging_status(battery,
+						POWER_SUPPLY_STATUS_NOT_CHARGING);
+			else if (battery->status == POWER_SUPPLY_STATUS_FULL)
 				sec_bat_set_charging_status(battery,
 						POWER_SUPPLY_STATUS_FULL);
 			else if (!keep_charging_state)
@@ -5303,6 +5314,11 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 			i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 				       battery->present);
 		}
+		break;
+	case CHARGING_ENABLED:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+			!(battery->current_event &
+			  SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE));
 		break;
 	default:
 		i = -EINVAL;
@@ -6476,6 +6492,87 @@ ssize_t sec_bat_store_attrs(
 	case SAFETY_TIMER_INFO:
 		break;
 	case BATT_PRESENT:
+		break;
+	case CHARGING_ENABLED:
+		if (sscanf(buf, "%d\n", &x) == 1) {
+			bool enable = (x != 0);
+
+			if (x != 0 && x != 1) {
+				dev_err(battery->dev,
+					"%s: invalid value %d\n", __func__, x);
+				return -EINVAL;
+			}
+
+			dev_info(battery->dev,
+				"%s: charging enabled = %d\n", __func__, x);
+
+			sec_bat_set_current_event(battery,
+				SEC_BAT_CURRENT_EVENT_CHARGE_DISABLE, enable);
+
+			if (enable) {
+				if ((battery->health ==
+						POWER_SUPPLY_HEALTH_GOOD) &&
+				    !battery->slate_mode &&
+				    battery->cable_type !=
+						POWER_SUPPLY_TYPE_BATTERY &&
+				    battery->cable_type !=
+						POWER_SUPPLY_TYPE_UNKNOWN &&
+				    battery->cable_type !=
+						POWER_SUPPLY_TYPE_OTG &&
+				    battery->cable_type !=
+						POWER_SUPPLY_TYPE_POWER_SHARING &&
+				    battery->cable_type !=
+						POWER_SUPPLY_TYPE_HMT_CONNECTED) {
+					if (battery->status ==
+					    POWER_SUPPLY_STATUS_NOT_CHARGING ||
+					    battery->status ==
+					    POWER_SUPPLY_STATUS_DISCHARGING) {
+						if (battery->charging_mode ==
+						    SEC_BATTERY_CHARGING_NONE) {
+							if (battery->pdata->full_check_type !=
+							    SEC_BATTERY_FULLCHARGED_NONE)
+								battery->charging_mode =
+									SEC_BATTERY_CHARGING_1ST;
+							else
+								battery->charging_mode =
+									SEC_BATTERY_CHARGING_2ND;
+						}
+						if (battery->capacity >= 100)
+							sec_bat_set_charging_status(battery,
+								POWER_SUPPLY_STATUS_FULL);
+						else
+							sec_bat_set_charging_status(battery,
+								POWER_SUPPLY_STATUS_CHARGING);
+					}
+
+					if ((battery->status ==
+					     POWER_SUPPLY_STATUS_FULL) &&
+					    (battery->charging_mode ==
+					     SEC_BATTERY_CHARGING_NONE)) {
+						sec_bat_set_charge(battery,
+							SEC_BAT_CHG_MODE_CHARGING_OFF);
+					} else {
+						sec_bat_set_charge(battery,
+							SEC_BAT_CHG_MODE_CHARGING);
+					}
+				}
+			} else {
+				if (battery->status ==
+						POWER_SUPPLY_STATUS_CHARGING ||
+				    battery->status ==
+						POWER_SUPPLY_STATUS_FULL)
+					sec_bat_set_charging_status(battery,
+						POWER_SUPPLY_STATUS_NOT_CHARGING);
+				sec_bat_set_charge(battery,
+					SEC_BAT_CHG_MODE_CHARGING_OFF);
+			}
+
+			power_supply_changed(&battery->psy_bat);
+			wake_lock(&battery->monitor_wake_lock);
+			queue_delayed_work(battery->monitor_wqueue,
+				&battery->monitor_work, 0);
+			ret = count;
+		}
 		break;
 	default:
 		ret = -EINVAL;
